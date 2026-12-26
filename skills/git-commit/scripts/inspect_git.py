@@ -10,7 +10,19 @@ import sys
 
 LIMIT = 2 * 1024 * 1024
 OUTPUT_BUDGET = 10 * 1024
-PRIVATE = re.compile(r"(^|/)(\.env(?:\..*)?|.*(?:credential|service-account).*|id_rsa|id_ed25519|.*\.(?:pem|key|p12|pfx))$", re.I)
+PRIVATE_ALWAYS = re.compile(r"(^|/)(\.env(?:\..*)?|id_rsa|id_ed25519|.*\.(?:pem|key|p12|pfx))$", re.I)
+PRIVATE_CREDENTIAL_NAME = re.compile(r"(^|/).*(?:credential|service-account).*", re.I)
+NON_SECRET_EXTS = {
+    ".md", ".mdx", ".rst", ".adoc",
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs",
+    ".go", ".java", ".kt", ".kts", ".rs", ".rb", ".php",
+    ".cs", ".cpp", ".cc", ".c", ".h", ".hpp", ".swift", ".vue", ".svelte",
+}
+TEST_DIR_NAMES = {"test", "tests", "__tests__", "spec", "specs", "fixture", "fixtures", "__fixtures__"}
+TEST_FILE_RE = re.compile(
+    r"(?:^test_|_test\.[^.]+$|\.(?:test|spec)\.[^.]+$|(?:Test|Tests|Spec)\.(?:java|kt|kts|cs|swift|go)$)",
+)
+HIGH_CONFIDENCE_RULES = {"token", "private_key", "connection", "sensitive-name"}
 SECRET = re.compile(
     rb"""(?P<assignment>(?:password|passwd|secret|api[_-]?key|token|authorization|access[_-]?key(?:_id)?)["']?\s*[:=]\s*["'][^"'\s]{4,}["'])"""
     rb"|(?P<environment>^[ \t]*[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|API_KEY|TOKEN|ACCESS_KEY[A-Z0-9_]*)[ \t]*=[ \t]*[^\s#\"']{6,})"
@@ -35,6 +47,27 @@ def git(*args, optional=False):
     return proc.stdout
 
 
+def is_sensitive_name(path):
+    if PRIVATE_ALWAYS.search(path):
+        return True
+    if PRIVATE_CREDENTIAL_NAME.search(path):
+        return Path(path).suffix.lower() not in NON_SECRET_EXTS
+    return False
+
+
+def is_test_path(path):
+    parts = Path(path).parts
+    if any(part.lower() in TEST_DIR_NAMES for part in parts[:-1]):
+        return True
+    return bool(TEST_FILE_RE.search(parts[-1])) if parts else False
+
+
+def risk_confidence(path, rule):
+    if rule in HIGH_CONFIDENCE_RULES:
+        return "high"
+    return "low" if is_test_path(path) else "high"
+
+
 def secret_locations(data, path, source, new_file):
     """Compare index to HEAD and worktree to index. Never emit matched text."""
     if not SECRET.search(data):
@@ -53,14 +86,16 @@ def secret_locations(data, path, source, new_file):
         offset = match.start()
         end = line + match[0].count(b"\n")
         added = new_file or any(r and line < r.stop and end >= r.start for r in ranges)
-        yield {"path": path, "source": source, "line": line, "rule": match.lastgroup,
+        rule = match.lastgroup
+        yield {"path": path, "source": source, "line": line, "rule": rule,
+               "confidence": risk_confidence(path, rule),
                "origin": "added" if added else "existing" if ranges else "unknown"}
 
 
 def inspect(path, source, new_file, risks):
     staged = source == "index"
     file = Path(path)
-    if PRIVATE.search(path):
+    if is_sensitive_name(path):
         return "sensitive-name"
     if NOISE.intersection(file.parts):
         return "noise"
@@ -104,7 +139,7 @@ def changes(risks):
                     continue
                 flag = inspect(path, label, xy[i] in "A?", risks)
                 if flag == "sensitive-name":
-                    risks.append({"path": path, "source": label, "rule": flag})
+                    risks.append({"path": path, "source": label, "rule": flag, "confidence": "high"})
                 if flag:
                     item["flags"][label] = flag
         yield item
@@ -349,20 +384,34 @@ def fit_diff(result, budget=OUTPUT_BUDGET):
 
 
 def scan_diff_secrets(diff_bytes):
-    risks = []
+    by_path = {}
     current_file = None
-    flagged = set()
     for line in diff_bytes.splitlines():
         if line.startswith(b"+++ b/"):
             current_file = os.fsdecode(line[6:])
-            if PRIVATE.search(current_file) and current_file not in flagged:
-                flagged.add(current_file)
-                risks.append({"path": current_file, "reason": "sensitive-name"})
+            if is_sensitive_name(current_file):
+                by_path[current_file] = {
+                    "path": current_file, "reason": "sensitive-name",
+                    "rule": "sensitive-name", "confidence": "high",
+                }
         elif line.startswith(b"+") and not line.startswith(b"+++"):
-            if current_file and current_file not in flagged and SECRET.search(line[1:]):
-                flagged.add(current_file)
-                risks.append({"path": current_file, "reason": "possible-secret"})
-    return risks
+            if not current_file:
+                continue
+            existing = by_path.get(current_file)
+            if existing and existing["confidence"] == "high":
+                continue
+            for match in SECRET.finditer(line[1:]):
+                rule = match.lastgroup
+                conf = risk_confidence(current_file, rule)
+                if not existing or conf == "high":
+                    by_path[current_file] = {
+                        "path": current_file, "reason": "possible-secret",
+                        "rule": rule, "confidence": conf,
+                    }
+                    existing = by_path[current_file]
+                    if conf == "high":
+                        break
+    return list(by_path.values())
 
 
 def push_check(branch, head, track, preferred_remote=None):
@@ -405,7 +454,9 @@ def push_check(branch, head, track, preferred_remote=None):
         commits = [{"hash": h, "subject": s} for line in log_raw.splitlines() if "\0" in line
                    for h, s in [line.split("\0", 1)]]
         risks = scan_diff_secrets(git("diff", "--no-color", "-U0", "FETCH_HEAD..HEAD"))
-        return {"ready": not risks, "reason": "secret-risk" if risks else "ok",
+        blocking = any(r["confidence"] == "high" for r in risks)
+        reason = "secret-risk" if blocking else ("ok-with-warnings" if risks else "ok")
+        return {"ready": not blocking, "reason": reason,
                 "remote": remote, "target": target, "first_push": False,
                 "ahead": ahead, "behind": 0, "commits": commits, "secret_risks": risks}
 
@@ -413,7 +464,9 @@ def push_check(branch, head, track, preferred_remote=None):
     commits = [{"hash": h, "subject": s} for line in log_raw.splitlines() if "\0" in line
                for h, s in [line.split("\0", 1)]]
     risks = scan_diff_secrets(git("log", "--no-color", "-n", "20", "-p", "-U0", "HEAD"))
-    return {"ready": not risks, "reason": "secret-risk" if risks else "ok",
+    blocking = any(r["confidence"] == "high" for r in risks)
+    reason = "secret-risk" if blocking else ("ok-with-warnings" if risks else "ok")
+    return {"ready": not blocking, "reason": reason,
             "remote": remote, "target": target, "first_push": True,
             "ahead": len(commits), "behind": 0, "commits": commits, "secret_risks": risks}
 

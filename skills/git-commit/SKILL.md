@@ -26,7 +26,7 @@ python "<skill-dir>/scripts/inspect_git.py" --root . --with-diff
 - **无 Python / 脚本不可用兜底**：用 `git status --porcelain=v1 -uall`、`git ls-files -u`、`git branch --show-current`、`git log --no-merges -20 --oneline`、`git diff --cached --stat` 与 `git diff --stat` 人工核对，初始仓库允许无历史。仍须执行下述检查并说明未运行脚本。
 - 优先采用用户指定范围。未指定且已有暂存时仅提交暂存内容，包括部分暂存的文件。无暂存时列出拟选文件，默认排除临时产物。范围外已有暂存内容时不得混入或擅自取消暂存，先说明并解决范围冲突。
 - 用摘要核对拟提交版本，证据不足时按路径补查 `git diff --cached`、`git diff` 和未跟踪文件正文。大文件、生成物只提取关键变化。脚本标记的二进制、大文件、特殊文件和读取失败项需要单独核实，无法核实则排除或暂停。
-- 检查凭据文件、私钥、密码、令牌及带密码的连接串。脚本仅做启发式筛查。先查顶层 `risks`（路径、来源、规则及可用行号）。`added` 表示命中变更行，`existing` 表示命中未改行，`unknown` 表示无法定位差异。暂存区相对 HEAD，工作区相对暂存区。所有来源均需复核。发现风险先暂停，只报路径、行号和风险类别，建议移除，未明确确认不得继续。对话和错误信息中均隐藏敏感值。
+- 检查凭据文件、私钥、密码、令牌及带密码的连接串。脚本仅做启发式筛查。先查顶层 `risks`（路径、来源、规则、置信度 `confidence` 及可用行号）。`added` 表示命中变更行，`existing` 表示命中未改行，`unknown` 表示无法定位差异。暂存区相对 HEAD，工作区相对暂存区。`confidence: high` 发现风险先暂停，只报路径、行号和风险类别，建议移除，未明确确认不得继续；`confidence: low` 多见于测试文件中的模拟凭据，复核确认非真实密钥后可在确认区标注提示并继续。对话和错误信息中均隐藏敏感值。
 
 ## 拟稿
 
@@ -76,7 +76,7 @@ git commit -m ":bug: 修复导出文件名乱码" -m "1. 统一下载响应中�
    ```text
    python "<skill-dir>/scripts/inspect_git.py" --root . --push-check
    ```
-   根据返回的 `ready`、`reason`、`remote`、`target`、`ahead`/`behind`、`commits` 与 `secret_risks` 判定是否可推送：分离 HEAD、无提交、上游解析失败、已跟踪目标消失、远端领先/分歧（`behind > 0`）、无需推送（`ahead == 0`）或命中敏感风险时均暂停。
+   根据返回的 `ready`、`reason`、`remote`、`target`、`ahead`/`behind`、`commits` 与 `secret_risks` 判定是否可推送：分离 HEAD、无提交、上游解析失败、已跟踪目标消失、远端领先/分歧（`behind > 0`）、无需推送（`ahead == 0`）或命中高置信度敏感风险（`reason: secret-risk`）时均暂停；若为 `ok-with-warnings`（仅测试文件低置信度提示），核实非真实密钥后可继续推送并在结果中简述。
 2. **无 Python / 脚本不可用兜底**：按原生命令核对 `tracking.remote` / `tracking.target` → `git ls-remote --heads <remote> refs/heads/<branch>` → `git fetch <remote> refs/heads/<branch>` → `git rev-list --left-right --count FETCH_HEAD...HEAD`（使用上游简写时始终加引号 `"@{u}"`）→ 检查 `FETCH_HEAD..HEAD` 提交摘要与敏感改动。
 3. 纯推送须展示目标与待推送提交并获明确确认。仅当用户和仓库允许合并授权、已选「提交并推送」且目标与范围不变时无需重复确认。额外历史或目标变化须重新展示并确认。
 4. 复核 HEAD 后执行 `git push <remote> HEAD:refs/heads/<branch>`。首次建立跟踪（`first_push: true`）时加 `-u`。不强推，不自动合并或变基。分别报告本地提交与推送结果。

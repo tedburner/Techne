@@ -261,3 +261,69 @@ class GitInspection(unittest.TestCase):
         self.assertFalse(blocked["ready"])
         self.assertEqual(blocked["reason"], "secret-risk")
         self.assertEqual(blocked["secret_risks"][0]["path"], "leak.txt")
+        self.assertEqual(blocked["secret_risks"][0]["confidence"], "high")
+
+    def test_credential_docs_and_test_mock_secrets_confidence(self):
+        self.git("branch", "-m", "main")
+        self.commit("base", "app.py", ":tada: init")
+        remote = tempfile.TemporaryDirectory()
+        self.addCleanup(remote.cleanup)
+        bare = Path(remote.name) / "bare_remote.git"
+        subprocess.run(["git", "init", "--bare", str(bare)], capture_output=True, check=True, env=self.env)
+        self.git("remote", "add", "origin", str(bare))
+        self.git("push", "-u", "origin", "main")
+
+        # Docs and source files named with credential/service-account are not sensitive-name
+        (self.root / "docs").mkdir()
+        (self.root / "docs/credential-pools.md").write_text("# Credential Pools\n", encoding="utf-8")
+        (self.root / "src").mkdir()
+        (self.root / "src/credential_store.py").write_text("class Store: pass\n", encoding="utf-8")
+        # Actual credential config files still trigger high-confidence sensitive-name
+        (self.root / "config").mkdir()
+        (self.root / "config/service-account.json").write_text("{}\n", encoding="utf-8")
+
+        result = self.inspect()
+        files = {f["path"]: f for f in result["files"]}
+        self.assertEqual(files["docs/credential-pools.md"]["flags"], {})
+        self.assertEqual(files["src/credential_store.py"]["flags"], {})
+        self.assertEqual(files["config/service-account.json"]["flags"]["worktree"], "sensitive-name")
+        self.assertEqual(
+            [(r["path"], r["rule"], r["confidence"]) for r in result["risks"]],
+            [("config/service-account.json", "sensitive-name", "high")],
+        )
+        (self.root / "config/service-account.json").unlink()
+
+        # Heuristic mock secrets in tests/ -> low confidence, ok-with-warnings on push-check
+        (self.root / "tests").mkdir()
+        test_file = self.root / "tests/test_http_server.py"
+        test_file.write_text('headers = {"Authorization": "Bearer FAKE_VALUE"}\napi_key = "FAKE_VALUE"\n', encoding="utf-8")
+        self.git("add", "docs/credential-pools.md", "src/credential_store.py", "tests/test_http_server.py")
+        local = self.inspect(0, "--with-diff")
+        self.assertTrue(all(r["confidence"] == "low" for r in local["risks"]))
+        self.assertEqual(
+            {e["path"]: e.get("skipped") for e in local["diff_summary"]["files"]}["tests/test_http_server.py"],
+            "possible-secret",
+        )
+        self.git("commit", "-m", ":white_check_mark: add mock auth tests")
+
+        warn_push = self.inspect(0, "--push-check")
+        self.assertTrue(warn_push["ready"])
+        self.assertEqual(warn_push["reason"], "ok-with-warnings")
+        self.assertEqual(len(warn_push["secret_risks"]), 1)
+        self.assertEqual(warn_push["secret_risks"][0]["path"], "tests/test_http_server.py")
+        self.assertEqual(warn_push["secret_risks"][0]["confidence"], "low")
+
+        # High-confidence token inside tests/ still escalates and blocks push-check even after a low-confidence line
+        synthetic_token = "sk-" + "1234567890abcdef123456"
+        test_file.write_text(
+            'headers = {"Authorization": "Bearer FAKE_VALUE"}\n'
+            f'real = "{synthetic_token}"\n',
+            encoding="utf-8",
+        )
+        self.git("add", "tests/test_http_server.py")
+        self.git("commit", "-m", ":bug: accidental real token in test")
+        hard_block = self.inspect(1, "--push-check")
+        self.assertFalse(hard_block["ready"])
+        self.assertEqual(hard_block["reason"], "secret-risk")
+        self.assertEqual(hard_block["secret_risks"][0]["rule"], "token")
+        self.assertEqual(hard_block["secret_risks"][0]["confidence"], "high")
