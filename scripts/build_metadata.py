@@ -9,7 +9,7 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-HOMEPAGE = "https://github.com/tedburner/my-skills"
+HOMEPAGE = "https://github.com/tedburner/techne"
 REPO_NAME = "my-skills"
 DISPLAY_NAME = "My Skills"
 OWNER_NAME = "tedburner"

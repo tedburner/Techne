@@ -1,6 +1,6 @@
-# Personal Skills
+# Techne
 
-个人 Agent Skills 仓库（适用于 Claude Code / Codex / Antigravity），用于统一存储、维护和备份自定义技能配置。
+Techne（古希腊语 τέχνη，技艺）——个人 Agent 工具仓库，适用于 Claude Code / Codex / Antigravity，用于统一存储、维护和备份自定义技能、规则、脚本与多端插件配置。
 
 ## 技能列表
 
@@ -25,14 +25,14 @@
 
 将下面这段提示词直接发给 Claude Code、Codex、Antigravity 或其他可执行本地命令的 Agent（可按需把「全部技能」改为单个技能名，如 `article-translate`）：
 
-> 请帮我安装 `https://github.com/tedburner/my-skills` 中的全部技能（或仅安装 `skills/<技能名>`）。先克隆或拉取仓库，识别我当前客户端对应的 skills 目录，通过复制或软链安装到该目录。保留我已有的其他技能，遇到同名冲突先向我确认再覆盖；若安装 `s3-upload` 请提示我按需安装 `requirements.txt`。安装完成后核对文件并告诉我安装路径与结果。
+> 请帮我安装 `https://github.com/tedburner/techne` 中的全部技能（或仅安装 `skills/<技能名>`）。先克隆或拉取仓库，识别我当前客户端对应的 skills 目录，通过复制或软链安装到该目录。保留我已有的其他技能，遇到同名冲突先向我确认再覆盖；若安装 `s3-upload` 请提示我按需安装 `requirements.txt`。安装完成后核对文件并告诉我安装路径与结果。
 
 ### 方式二：作为 Plugin 安装（Claude Code / Antigravity / Codex）
 
 本仓库通过 `VERSION` 单一事实源生成多端 Plugin 清单（详见 [跨客户端适配说明](docs/harness/README.md)）：
 
-- **Antigravity**：`agy plugin install https://github.com/tedburner/my-skills`
-- **Claude Code**：添加本仓库 Marketplace（`.claude-plugin/marketplace.json`），支持整包 `my-skills` 或单技能 `my-skills-<技能名>`
+- **Antigravity**：`agy plugin install https://github.com/tedburner/techne`
+- **Claude Code**：添加本仓库 Marketplace（`.claude-plugin/marketplace.json`），支持整包 `my-skills` 或单技能 `my-skills-<技能名>`（仓库已更名，插件包名沿用旧名以兼容已安装用户）
 - **Codex**：通过 `.agents/plugins/marketplace.json` 与 `.codex-plugin/plugin.json` 加载
 
 ### 方式三：手动安装技能
@@ -40,7 +40,7 @@
 克隆仓库后，将 `skills/<技能名>` 复制或软链到对应客户端的 skills 目录即可（路由与消歧见 [skills/RESOLVER.md](skills/RESOLVER.md)）：
 
 ```text
-git clone https://github.com/tedburner/my-skills.git
+git clone https://github.com/tedburner/techne.git
 ```
 
 | 客户端 | 常见用户级 Skills 目录 |

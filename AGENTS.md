@@ -1,12 +1,12 @@
 # AGENTS.md
 
-本文件为当前自定义技能仓库（支持 Claude Code / Codex / Antigravity，`CLAUDE.md` 通过 `@AGENTS.md` 共享本文件）的维护指南。
+本文件为当前 Techne 仓库（古希腊语 τέχνη「技艺」；原名 my-skills；支持 Claude Code / Codex / Antigravity，`CLAUDE.md` 通过 `@AGENTS.md` 共享本文件）的维护指南。
 
 ---
 
 ## 仓库概述
 
-这是一个 **个人 Agent Skills 仓库**，用于集中编写、演进和备份可复用的自定义技能（Skills）。每个技能均可通过 `/技能名` 显式调用，也可根据 `SKILL.md` frontmatter 的 `description` 按语义触发。
+这是一个 **个人 Agent 工具仓库**，用于集中编写、演进和备份可复用的自定义技能（Skills）、常驻规则（Rules）、校验与打包脚本以及多端插件清单，不只存放技能。每个技能均可通过 `/技能名` 显式调用，也可根据 `SKILL.md` frontmatter 的 `description` 按语义触发。
 
 ---
 

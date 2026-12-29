@@ -13,7 +13,7 @@ set -euo pipefail
 RULE="${1:-}"
 TARGET="${2:-claude-code}"
 MY_SKILLS_REF="${MY_SKILLS_REF:-main}"
-REPO_RAW="https://raw.githubusercontent.com/tedburner/my-skills/${MY_SKILLS_REF}/rules/${RULE}.md"
+REPO_RAW="https://raw.githubusercontent.com/tedburner/techne/${MY_SKILLS_REF}/rules/${RULE}.md"
 
 if [ -z "$RULE" ]; then
   echo "Usage: setup-rule.sh <rule-name> [claude-code|antigravity|codex]" >&2

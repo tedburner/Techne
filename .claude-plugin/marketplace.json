@@ -12,7 +12,7 @@
       "version": "1.0.0",
       "category": "development",
       "source": "./",
-      "homepage": "https://github.com/tedburner/my-skills"
+      "homepage": "https://github.com/tedburner/techne"
     },
     {
       "name": "my-skills-article-translate",
@@ -20,7 +20,7 @@
       "version": "1.0.0",
       "category": "development",
       "source": "./skills/article-translate",
-      "homepage": "https://github.com/tedburner/my-skills",
+      "homepage": "https://github.com/tedburner/techne",
       "skills": [
         "./"
       ],
@@ -32,7 +32,7 @@
       "version": "1.0.0",
       "category": "development",
       "source": "./skills/git-commit",
-      "homepage": "https://github.com/tedburner/my-skills",
+      "homepage": "https://github.com/tedburner/techne",
       "skills": [
         "./"
       ],
@@ -44,7 +44,7 @@
       "version": "1.0.0",
       "category": "development",
       "source": "./skills/janitor",
-      "homepage": "https://github.com/tedburner/my-skills",
+      "homepage": "https://github.com/tedburner/techne",
       "skills": [
         "./"
       ],
@@ -56,7 +56,7 @@
       "version": "1.0.0",
       "category": "development",
       "source": "./skills/maestro",
-      "homepage": "https://github.com/tedburner/my-skills",
+      "homepage": "https://github.com/tedburner/techne",
       "skills": [
         "./"
       ],
@@ -68,7 +68,7 @@
       "version": "1.0.0",
       "category": "development",
       "source": "./skills/minesweeper",
-      "homepage": "https://github.com/tedburner/my-skills",
+      "homepage": "https://github.com/tedburner/techne",
       "skills": [
         "./"
       ],
@@ -80,7 +80,7 @@
       "version": "1.0.0",
       "category": "development",
       "source": "./skills/repo-architecture-flow",
-      "homepage": "https://github.com/tedburner/my-skills",
+      "homepage": "https://github.com/tedburner/techne",
       "skills": [
         "./"
       ],
@@ -92,7 +92,7 @@
       "version": "1.0.0",
       "category": "development",
       "source": "./skills/s3-upload",
-      "homepage": "https://github.com/tedburner/my-skills",
+      "homepage": "https://github.com/tedburner/techne",
       "skills": [
         "./"
       ],
@@ -104,7 +104,7 @@
       "version": "1.0.0",
       "category": "development",
       "source": "./skills/session-ref",
-      "homepage": "https://github.com/tedburner/my-skills",
+      "homepage": "https://github.com/tedburner/techne",
       "skills": [
         "./"
       ],
@@ -116,7 +116,7 @@
       "version": "1.0.0",
       "category": "development",
       "source": "./skills/shipyard",
-      "homepage": "https://github.com/tedburner/my-skills",
+      "homepage": "https://github.com/tedburner/techne",
       "skills": [
         "./"
       ],
@@ -128,7 +128,7 @@
       "version": "1.0.0",
       "category": "development",
       "source": "./skills/tech-graph",
-      "homepage": "https://github.com/tedburner/my-skills",
+      "homepage": "https://github.com/tedburner/techne",
       "skills": [
         "./"
       ],

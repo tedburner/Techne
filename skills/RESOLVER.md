@@ -1,6 +1,6 @@
 # Skills Resolver — 路由、消歧与串联指南
 
-本文件为 `my-skills` 仓库 10 个技能的统一路由与消歧索引，由 `scripts/validate_skills.py` 校验覆盖一致性。新增、更名或调整技能边界时须同步更新本表。
+本文件为 `techne` 仓库（插件包名 `my-skills`）10 个技能的统一路由与消歧索引，由 `scripts/validate_skills.py` 校验覆盖一致性。新增、更名或调整技能边界时须同步更新本表。
 
 ---
 
