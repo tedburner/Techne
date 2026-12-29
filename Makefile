@@ -7,7 +7,8 @@ test: check-scripts validate verify-generated verify-package
 
 check-scripts:
 	git diff --check
-	@for file in scripts/*.sh; do [ -f "$$file" ] && bash -n "$$file" || true; done
+	@for file in install.sh uninstall.sh; do sh -n "$$file" || exit 1; done
+	@for file in scripts/*.sh; do bash -n "$$file" || exit 1; done
 
 validate:
 	$(PYTHON) -B scripts/validate_skills.py

@@ -24,6 +24,9 @@ class Distribution(unittest.TestCase):
         self.assertIn("plugin.json", rels)
         self.assertIn("skills/RESOLVER.md", rels)
         self.assertIn("rules/anti-patterns.md", rels)
+        for name in ("skills/s3-upload/config.json", "skills/s3-upload/.venv/bin/python",
+                     "skills/example/.env", "skills/example/__pycache__/test.pyc"):
+            self.assertTrue(package_skills["is_excluded"](name))
         self.assertFalse(any(r.endswith(".zip") or r.endswith(".miora") or ".DS_Store" in r for r in rels))
 
         with tempfile.TemporaryDirectory() as tmp:

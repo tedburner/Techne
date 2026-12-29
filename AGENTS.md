@@ -41,6 +41,11 @@ skills/<技能名>/
 - `skills/RESOLVER.md` 维护全部技能的路由、消歧与串联关系，与 `README.md`、`AGENTS.md` 技能表共同接受 `scripts/validate_skills.py` 校验。
 - `packaging.allowlist` 为默认拒绝的发布白名单，由 `scripts/package_skills.py` 校验并打包。
 
+## 维护安装器
+
+- 安装和卸载入口只负责定位 Python 与转发参数。客户端路径及共享配置处理见 `scripts/harness.py`，组件选择见 `scripts/installer.py`，文件归属校验与写入见 `scripts/install_plan.py`。改动参数或路径时同步核对 [安装流程](README.md#agent-安装流程) 和 [客户端适配说明](docs/harness/README.md)。
+- 用临时用户目录验证安装、更新和卸载，避免写入开发机的真实客户端配置。运行 `python -B -m unittest discover -s tests -p test_installer.py` 可验证从发布 ZIP 安装、冲突保护和失败回滚。
+
 ---
 
 ## 当前技能

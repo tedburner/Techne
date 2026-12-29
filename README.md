@@ -33,21 +33,81 @@ Techne（古希腊语 τέχνη，技艺）——个人 Agent 工具仓库，�
 
 #### Agent 安装流程
 
-1. **选择客户端（可多选）**。只读检查本机的应用、命令和配置目录，列出 Antigravity、Claude Code、Codex 或「全部已检测到的客户端」。标明检测结果，允许手动指定。Codex 包含 CLI、ChatGPT 桌面端的 Codex 模式和 IDE 扩展，按同一目标处理。用户已指定的选项直接沿用。
-2. **选择安装内容**。让用户选择全部技能或指定技能，也可单独选择常驻 Rules。若已安装或本次选择了 `session-ref`，询问哪些目标需要自动引用 Hook。Rules 和 Hook 均可跳过，不默认启用。
-3. **预览并确认**。复用本地仓库或克隆到新目录。按下表列出每个目标的实际路径、拟新增或更新的文件、同名冲突及共享目录影响。确认后再复制或软链整个技能目录，并按选择安装 Rules。保留无关文件，未经确认不覆盖。
-4. **按需配置 Hook**。先核对目标端的 `session-ref` 副本，再按下方示例逐端运行 `--dry-run`。展示脱敏后的配置变更，得到确认后仅对选中的客户端执行安装。若预览提示回退到当前脚本，先检查安装路径。
-5. **核验并反馈**。逐端核对 `SKILL.md`、脚本和所选配置，报告安装路径、成功项、跳过项及失败原因。安装了 `s3-upload` 时提醒按需安装其 `requirements.txt`；启用 Codex Hook 时提醒用户在 `/hooks` 中审核并信任。
+1. **检测并选择客户端**。复用本地仓库或克隆到新目录，在根目录运行 `python -B scripts/installer.py --detect --json`。列出可选目标和检测结果，允许多选或手动指定。沿用用户已指定的范围。
+2. **选择安装内容**。可选全部或指定技能、常驻 Rules 和 Session Ref Hook。单独确认哪些客户端需要 Hook，默认跳过 Rules 和 Hook。
+3. **预览并确认**。将选择转换为下方参数，先执行 `--dry-run --json`，展示目标目录、更新范围、共享目录影响和冲突。遇到同名未托管目录或本地修改时，保留原文件并报告。
+4. **执行并核验**。用户确认后保持相同范围，将 `--dry-run` 换为 `--yes`。再用 `--status --json` 核对，报告结果和仍需用户操作的事项。Codex 首次使用 Hook 需在 `/hooks` 中审核并信任。
 
-| 安装目标 | 默认技能目录 | Hook 的 `--client` | Rules 的目标参数 |
-|---|---|---|---|
-| Antigravity | `~/.gemini/config/skills/` | `antigravity` | `antigravity` |
-| Claude Code | `~/.claude/skills/` | `claude` | `claude-code` |
-| Codex | `~/.agents/skills/` | `codex` | `codex` |
+上例的预览命令如下。终端和 Agent 使用同一套安装参数。
 
-Antigravity 也会读取 Codex 使用的 `~/.agents/skills/`。只选 Antigravity 时优先使用其专属目录。只选 Codex 时，Antigravity 也可能发现该技能，但不会因此安装 Hook。选择安装目标不会限制 `session-ref` 检索的会话来源。
+```bash
+python -B scripts/installer.py --harness claude codex --skills session-ref --hooks codex --dry-run --json
+```
 
-### 方式二：作为 Plugin 安装（Claude Code / Antigravity / Codex）
+### 方式二：终端安装
+
+需要 Python 3.9+，安装器只使用标准库。克隆仓库或解压发布 ZIP 后，从根目录运行对应入口。没有 Python 时，可按下方手动复制技能，依赖 Python 的脚本和 Hook 仍需安装解释器。
+
+**Windows PowerShell**（无需 Git Bash）
+
+```powershell
+.\install.ps1
+```
+
+**macOS / Linux**
+
+```sh
+sh install.sh
+```
+
+无参数运行可按编号或名称多选，最后确认写入。也可直接指定范围。下列示例在 PowerShell 中把 `sh install.sh` 换成 `.\install.ps1` 即可。
+
+```sh
+# 检测客户端及可用技能、规则
+sh install.sh --detect
+
+# 预览向所有已检测到的客户端安装全部技能
+sh install.sh --harness all --dry-run
+
+# 只给 Codex 安装 session-ref 和对应 Hook，执行前仍会确认
+sh install.sh --harness codex --skills session-ref --hooks
+
+# 只安装指定规则
+sh install.sh --harness claude antigravity --rules anti-patterns
+```
+
+| 安装目标 | `--harness` | 默认技能目录 |
+|---|---|---|
+| Antigravity | `antigravity` | `~/.gemini/config/skills/` |
+| Claude Code | `claude`（兼容 `claude-code`） | `~/.claude/skills/` |
+| Codex（CLI、ChatGPT 桌面端的 Codex 模式、IDE） | `codex` | `~/.agents/skills/` |
+
+- `--harness all` 安装时只选检测到的客户端。仅指定客户端时安装全部技能。指定了任意组件开关时，仅处理选中的组件。
+- `--skills` 后跟一个或多个技能名，或 `all`。`--rules` 单独使用表示全部规则，也可以列出规则名。
+- `--hooks` 默认面向本次选择的所有客户端，也可指定其子集。每个目标都需已安装 `session-ref` 或在本次同时安装。安装目标不会限制可检索的会话来源。
+- Antigravity 也能发现 Codex 的 `~/.agents/skills/`，不会因此自动启用 Hook。路径覆盖、配置差异见 [客户端适配说明](docs/harness/README.md)。
+- `--dry-run` 只预览。非交互运行或使用 `--json` 时写入必须加 `--yes`。即使指定 `--yes`，存在冲突也会停止。
+
+#### 查询、更新与卸载
+
+```sh
+# 核对托管项目的版本、路径和本地改动
+sh install.sh --status
+
+# 使用当前仓库或解压包的内容更新，先预览
+sh install.sh --update --dry-run
+
+# 仅卸载 Codex 下的 session-ref 和对应的托管 Hook
+sh uninstall.sh --harness codex --skills session-ref
+```
+
+Windows 卸载用 `.\uninstall.ps1`。更新或卸载不指定范围时处理所有托管项目。安装记录保存在 `~/.techne/manifest.json`，包含版本、路径和文件校验值。手动安装的旧副本不会自动接管。卸载保留用户新增的文件、无关配置和会话索引。
+
+如果 Antigravity 的 Hook 使用 Codex 的共享副本，卸载该副本前需要先处理依赖它的 Hook。可用 `sh uninstall.sh --harness antigravity --hooks --dry-run` 单独预览。仅卸载 Antigravity 的技能不会移除独立安装的共享 Hook。
+
+如需从指定版本的 ZIP 安装，见 [发布包校验](docs/harness/README.md#发布包校验)。
+
+### 方式三：作为 Plugin 安装（Claude Code / Antigravity / Codex）
 
 本仓库通过 `VERSION` 单一事实源生成多端 Plugin 清单（详见 [跨客户端适配说明](docs/harness/README.md)）：
 
@@ -55,9 +115,9 @@ Antigravity 也会读取 Codex 使用的 `~/.agents/skills/`。只选 Antigravit
 - **Claude Code**：添加本仓库 Marketplace（`.claude-plugin/marketplace.json`），支持整包 `my-skills` 或单技能 `my-skills-<技能名>`（仓库已更名，插件包名沿用旧名以兼容已安装用户）
 - **Codex**：通过 `.agents/plugins/marketplace.json` 与 `.codex-plugin/plugin.json` 加载
 
-### 方式三：手动安装技能
+### 方式四：手动安装技能
 
-克隆仓库后，将整个 `skills/<技能名>` 复制或软链到 [Agent 安装流程](#agent-安装流程) 表格中的默认技能目录。技能路由与消歧见 [skills/RESOLVER.md](skills/RESOLVER.md)。
+克隆仓库后，将整个 `skills/<技能名>` 复制或软链到 [终端安装](#方式二终端安装) 表格中的默认技能目录。技能路由与消歧见 [skills/RESOLVER.md](skills/RESOLVER.md)。
 
 ```text
 git clone https://github.com/tedburner/techne.git
@@ -65,9 +125,9 @@ git clone https://github.com/tedburner/techne.git
 
 Codex 和 Antigravity 也支持项目级 `.agents/skills/`。Claude Code 不扫描 `.agents/`，请使用 `.claude/skills/`。Antigravity 遇到同名技能时优先使用 `~/.gemini/config/skills/`。
 
-### 可选：安装 Session Ref Hook（`@agent:标题` 自动引用）
+### 手动安装时可选的 Session Ref Hook（`@agent:标题` 自动引用）
 
-`session-ref` 的 Hook 不会随技能复制自动写入客户端配置。请先装好技能，再选择需要自动引用的客户端。脚本会按客户端解析各自的已安装副本路径，找不到时回退到当前脚本并警告。
+下方命令适用于手动安装的副本。通过统一安装器托管的 Hook 和 Rules 请继续使用统一入口管理。手动复制技能不会写入 Hook。请先装好技能，再选择需要自动引用的客户端。脚本会按客户端解析各自的已安装副本路径，找不到时回退到当前脚本并警告。
 
 | 客户端 | 需安装到 | Hook 写入位置 |
 |--------|----------|---------------|
@@ -98,7 +158,7 @@ python -B skills/session-ref/scripts/session_ref.py install-hooks --client codex
 - 索引保存在 `~/.session-ref/index.db`（SQLite）：首次同步建立历史，之后只做增量；启动时若距上次全量超过 24 小时，会在后台异步重建，不阻塞客户端打开。
 - 升级时请复制整个技能目录，保留所有脚本和来源模块。首次打开旧索引会清空派生会话与消息并重新脱敏墓碑，下一次同步从本地来源重建。更新已有 Hook 命令前先预览并确认，Codex 可能需要重新信任。
 
-### 可选：安装跨技能 Rules
+### 手动安装时可选的跨技能 Rules
 
 `rules/` 目录提供可选的常驻规则（[跨技能通用红线](rules/anti-patterns.md)、[路由提示](rules/my-skills-routing.md)），可通过幂等脚本安装到对应客户端：
 

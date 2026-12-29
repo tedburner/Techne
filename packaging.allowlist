@@ -4,6 +4,10 @@
 # always override allowlist matches.
 
 VERSION
+install.sh
+install.ps1
+uninstall.sh
+uninstall.ps1
 README.md
 AGENTS.md
 plugin.json
@@ -14,4 +18,9 @@ docs/harness/**
 docs/logo/**
 rules/**
 scripts/setup-rule.sh
+scripts/installer.py
+scripts/install_release.py
+scripts/install_plan.py
+scripts/harness.py
+scripts/package_skills.py
 skills/**

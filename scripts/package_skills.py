@@ -9,7 +9,7 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-EXCLUDED_NAMES = {".DS_Store", "Thumbs.db", ".git", "dist", "__pycache__"}
+EXCLUDED_NAMES = {".DS_Store", "Thumbs.db", ".git", "dist", "__pycache__", ".venv", ".pytest_cache", ".env"}
 EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".zip", ".miora"}
 
 
@@ -29,6 +29,8 @@ def load_allowlist(root: Path) -> list[str]:
 
 
 def is_excluded(rel_path: str) -> bool:
+    if rel_path.casefold() == "skills/s3-upload/config.json":
+        return True
     parts = Path(rel_path).parts
     if any(part in EXCLUDED_NAMES for part in parts):
         return True
