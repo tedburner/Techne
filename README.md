@@ -15,7 +15,7 @@ Techne（古希腊语 τέχνη，技艺）——个人 Agent 工具仓库，�
 | <img src="docs/logo/minesweeper.png" width="28" height="28" align="center" alt=""> Minesweeper 项目扫雷器 | `/minesweeper` | 只读评估交付风险，支持快速、全量、差异、专项审查和历史复核，按证据分级并给出整改建议 |
 | <img src="docs/logo/janitor.png" width="28" height="28" align="center" alt=""> Janitor 项目清道夫 | `/janitor` | 开发与交接收尾，清理代码残留与局部技术债，同步文档和项目规则，支持跨目录盘点、记忆整理、只读审计与授权清场 |
 | <img src="docs/logo/maestro.png" width="28" height="28" align="center" alt=""> Maestro 指挥家 | `/maestro` | 跨平台编排多模型 CLI 协作与编码派活，内置 5 大原生后端与 ACP 协议，支持场景会诊、Lanes 路由与主控验收 |
-| <img src="docs/logo/session-ref.png" width="28" height="28" align="center" alt=""> Session Ref 会话引用 | `/session-ref` | 跨客户端按标题搜索并引用本地历史会话，以 `agent:标题`（如 `claude:hello`）展示；支持技能入口与 Claude Code / Codex / Antigravity Hook 自动解析 `@agent:标题`，回源实时校验、只读脱敏 |
+| <img src="docs/logo/session-ref.png" width="28" height="28" align="center" alt=""> Session Ref 会话引用 | `/session-ref` | 跨客户端按标题搜索并引用本地历史会话，以 `agent:标题`（如 `claude:hello`）展示；支持技能入口与 Claude Code / Codex / Antigravity Hook 自动解析 `@agent:标题`，只读回源，支持歧义提示、历史索引脱敏与空文件保护 |
 
 ---
 
@@ -72,7 +72,7 @@ python -B ~/.claude/skills/session-ref/scripts/session_ref.py install-hooks --cl
 - 安装幂等，保留已有 Hook 与其他配置；配置文件不是合法 JSON 时拒绝写入；`--dry-run` 会打码已有配置中的密钥。
 - Codex 首次使用需在 `/hooks` 中审核并信任；Antigravity 默认写全局 Hook，如只需单工作区生效，可把同名配置放入 `<workspace>/.agents/hooks.json`。
 - 索引保存在 `~/.session-ref/index.db`（SQLite）：首次同步建立历史，之后只做增量；启动时若距上次全量超过 24 小时，会在后台异步重建，不阻塞客户端打开。
-- 移动仓库、更换 Python 或升级客户端后，重新执行一次安装命令即可。
+- 升级时请复制整个技能目录，保留所有脚本和来源模块。首次打开旧索引会清空派生会话与消息并重新脱敏墓碑，下一次同步从本地来源重建。更新已有 Hook 命令前先预览并确认，Codex 可能需要重新信任。
 
 ### 可选：安装跨技能 Rules
 

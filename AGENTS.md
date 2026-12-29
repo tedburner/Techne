@@ -56,7 +56,7 @@ skills/<技能名>/
 | <img src="docs/logo/minesweeper.png" width="28" height="28" align="center" alt=""> Minesweeper 项目扫雷器 | `/minesweeper` | 只读评估交付风险，支持快速、全量、差异、专项审查和历史复核，按证据分级并给出整改建议 |
 | <img src="docs/logo/janitor.png" width="28" height="28" align="center" alt=""> Janitor 项目清道夫 | `/janitor` | 开发与交接收尾，清理代码残留与局部技术债，同步文档和项目规则，支持跨目录盘点、记忆整理、只读审计与授权清场 |
 | <img src="docs/logo/maestro.png" width="28" height="28" align="center" alt=""> Maestro 指挥家 | `/maestro` | 跨平台编排多模型 CLI 协作与编码派活，内置 5 大原生后端与 ACP 协议，支持场景会诊、Lanes 路由与主控验收 |
-| <img src="docs/logo/session-ref.png" width="28" height="28" align="center" alt=""> Session Ref 会话引用 | `/session-ref` | 跨客户端按标题搜索并引用本地历史会话，以 `agent:标题`（如 `claude:hello`）展示；支持技能入口与 Claude Code / Codex / Antigravity Hook 自动解析 `@agent:标题`，回源实时校验、只读脱敏 |
+| <img src="docs/logo/session-ref.png" width="28" height="28" align="center" alt=""> Session Ref 会话引用 | `/session-ref` | 跨客户端按标题搜索并引用本地历史会话，以 `agent:标题`（如 `claude:hello`）展示；支持技能入口与 Claude Code / Codex / Antigravity Hook 自动解析 `@agent:标题`，只读回源，支持歧义提示、历史索引脱敏与空文件保护 |
 
 ---
 

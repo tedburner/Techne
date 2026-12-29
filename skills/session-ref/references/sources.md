@@ -48,9 +48,10 @@
 
 - **用户文本清洗**：剥离 `system-reminder`、`environment_context`、`user_info`、`timestamp` 等包裹标签；存在 `<user_query>` 时只取其内容；跳过 AGENTS.md、权限说明等上下文注入。
 - **消息角色**：`user`、`assistant`，以及 Trae memory 聚合出的 `digest`（仅摘要）。
-- **指纹**：文件型来源（含 DeepSeek Harness）使用 `size:mtime_ns`；SQLite 来源使用会话级更新时间与消息数（ZCode/OpenCode），Grok 为文件 stat；Antigravity 使用 `step_count + last_modified_time + 会话库 stat`。
-- **WAL 处理**：检测到 `-wal` 有内容时，将数据库、WAL、SHM 复制到临时目录后再打开，退出时关闭连接并清理临时目录；源库不被加锁或改动。
-- **编码与容错**：所有文件按 UTF-8 读取并允许替换非法字节；单行 JSON 解析失败跳过该行，不中断整个来源；SQLite 表结构不匹配时该来源记 warning，其余来源继续。
+- **指纹**：基础文件状态包含大小和修改时间。Codex 结合当前会话标题和归档位置，Kiro 结合清单中该会话的元数据，DeepSeek Harness 结合本次选中的日志文件名，Grok 结合 WAL 与元数据。ZCode/OpenCode 结合会话元数据、消息数和更新时间。Antigravity 结合摘要、归档标记、会话库文件状态与 FTS 正文指纹。摘要库或 WAL 变化时重新核对各会话正文，未变化的会话沿用索引。
+- **回源选择**：Claude Code 和 Qoder 在同 ID 的多个文件中按同步时的规则选最新副本。DeepSeek Harness 优先检查原目录的最新日志版本，跨目录查找时隔离其他损坏的日志。
+- **WAL 处理**：主库与活跃 WAL 复制到临时目录并校验复制前后的文件状态。SHM 由 SQLite 在临时目录重建，复制异常时保留已有索引。Antigravity 同一次扫描复用一个摘要快照，每批最多查询 100 条会话的 FTS 正文。
+- **编码与容错**：管道使用 UTF-8。0 字节或无有效消息的合法空会话文件静默跳过，不视为损坏；独立会话文件损坏或读取失败时保留旧索引并报告，不删除同来源未见项。整库表结构不兼容时回滚该来源，其他来源继续。
 
 ## 未纳入的来源
 

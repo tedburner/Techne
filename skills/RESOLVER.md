@@ -17,7 +17,7 @@
 | `tech-graph` | `/tech-graph` | 将技术文章、工具清单、选型资料绘制成信息图（SVG + PNG） | 从代码仓库提取真实架构拓扑 |
 | `article-translate` | `/article-translate` | 技术文章、文档、论文、博客、Newsletter 的三步精译、长文续译或译文润色 | 单个词义查询或语法答疑 |
 | `s3-upload` | `/s3-upload` | 预览并上传博客图片/附件到 COS/OSS/S3/R2、生成 Markdown 链接、删单对象 | 仅编辑本地文章或移除本地引用（不操作云端） |
-| `session-ref` | `/session-ref` | 按标题搜索/回源引用 Antigravity、Claude Code、Codex、Qoder、WorkBuddy、Kiro、Grok、ZCode、OpenCode、DeepSeek Harness、Trae、Cursor 的本地历史会话，以 `agent:标题` 展示；支持技能入口与三端 Hook 解析 `@agent:标题`，跨项目时间线对比 | 修改/删除任意客户端会话、抓取 ChatGPT/Work 云端会话、把摘要当逐字原文 |
+| `session-ref` | `/session-ref` | 按标题搜索/回源引用 Antigravity、Claude Code、Codex、Qoder、WorkBuddy、Kiro、Grok、ZCode、OpenCode、DeepSeek Harness、Trae、Cursor 的本地历史会话，以 `agent:标题` 展示；支持技能入口与三端 Hook 解析 `@agent:标题`，支持歧义提示、历史索引脱敏、空文件保护和跨项目时间线对比 | 修改/删除任意客户端会话、抓取 ChatGPT/Work 云端会话、把摘要当逐字原文 |
 
 ---
 

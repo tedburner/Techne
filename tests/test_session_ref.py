@@ -2,6 +2,8 @@ import io
 import json
 import os
 import sqlite3
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -51,7 +53,8 @@ def _pb_text(text: str) -> bytes:
 
 class SessionRefTestBase(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory(prefix="session-ref-test-")
+        self._tmp = tempfile.TemporaryDirectory(prefix="sr-")
+        self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         self.home = self.root / "home"
         self.home.mkdir()
@@ -70,18 +73,18 @@ class SessionRefTestBase(unittest.TestCase):
             "SESSION_REF_BACKGROUND": "0",
         })
         self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
         for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "QODER_HOME", "WORKBUDDY_HOME",
                     "KIRO_HOME", "GROK_HOME", "ZCODE_HOME", "TRAE_HOME", "TRAE_CN_HOME",
                     "CURSOR_HOME", "GEMINI_HOME", "ANTIGRAVITY_CONFIG_DIR",
                     "OPENCODE_HOME", "DSH_HOME", "XDG_DATA_HOME"):
             os.environ.pop(key, None)
         self.store = sr.Store()
+        self.addCleanup(self.store.close)
         self._build_fixtures()
 
     def tearDown(self):
-        self.store.close()
-        self.env_patch.stop()
-        self._tmp.cleanup()
+        self.doCleanups()
 
     def sync(self, **kw):
         return sr.run_sync(self.store, full=kw.pop("full", False), **kw)
@@ -269,7 +272,7 @@ class SessionRefTestBase(unittest.TestCase):
             {"type": "session/title", "seq": 1, "time": 1796000012000, "data": {"title": "DeepSeek 子代理"}},
         ])
         # Trae memory digest
-        slug = "-" + str(self.proj).replace(":", "").replace("\\", "-").replace("/", "-").lstrip("-")
+        slug = "-F-test-projA"
         tdir = self.home / ".trae-cn" / "memory" / "projects" / slug / "20261203"
         _jsonl(tdir / "session_memory_abcdef123456.jsonl", [
             {"intent": "Trae 会话讨论跨平台同步", "actions": ["分析索引"], "outcome": "给出方案",
@@ -380,7 +383,7 @@ class TestSessionRef(SessionRefTestBase):
             code = sr.main(["--cwd", str(self.proj), "get", "claude:Review session ref design", "--max-chars", "0"])
         self.assertEqual(code, 0)
         self.assertIn("新增实时问题", out.getvalue())
-        self.assertIn("@claude:Review session ref design", out.getvalue())
+        self.assertIn('@"claude:Review session ref design"', out.getvalue())
         # exact source:session_id key form still works
         out = io.StringIO()
         with redirect_stdout(out):
@@ -835,19 +838,567 @@ class TestSessionRef(SessionRefTestBase):
         self.assertIn("sync", cmd)
         self.assertIn("--full", cmd)
         self.assertIn("--background", cmd)
+        self.assertIn("-X", cmd)
+        self.assertIn("utf8", cmd)
         self.assertIs(popen.call_args[1].get("stdout"), sr.subprocess.DEVNULL)
 
     def test_background_sync_skips_when_full_is_fresh(self):
         self.sync()
-        with mock.patch.object(sr, "run_sync") as run_sync:
+        with mock.patch.object(sr, "run_sync") as run_sync, redirect_stdout(io.StringIO()):
             code = sr.main(["sync", "--full", "--background"])
         self.assertEqual(code, 0)
         self.assertFalse(run_sync.called)
         self.store.set_meta("last_full_sync", "1")
-        with mock.patch.object(sr, "run_sync") as run_sync:
+        with mock.patch.object(sr, "run_sync") as run_sync, redirect_stdout(io.StringIO()):
             code = sr.main(["sync", "--full", "--background"])
         self.assertEqual(code, 0)
         self.assertTrue(run_sync.called)
+
+
+class TestSessionRefRegression(SessionRefTestBase):
+    def cli(self, *args, code=0):
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(sr.main(list(args)), code)
+        return out.getvalue()
+
+    def data(self, *args, code=0):
+        return json.loads(self.cli(*args, "--json", code=code))
+
+    def add(self, sid, title, text="fixture"):
+        p = self.home / ".claude/projects/proj-a" / (sid + ".jsonl")
+        _jsonl(p, [{"type": "summary", "summary": title},
+                   {"type": "user", "timestamp": "2026-12-25T12:00:00Z", "message": {"content": text}}])
+        return p
+
+    def hook(self, prompt, client="codex", **kwargs):
+        payload = dict(prompt=prompt, lastUserInput=prompt, conversationId="c", **kwargs)
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(payload))):
+            return self.cli("hook", "--client", client)
+
+    def test_legacy_index_rebuild_and_mask(self):
+        import session_ref_store as storage
+        target = self.root / "legacy"
+        target.mkdir()
+        con = sqlite3.connect(target / "index.db")
+        con.executescript(storage.SCHEMA.replace("    title_folded TEXT NOT NULL DEFAULT '',", ""))
+        con.executemany("insert into meta values (?,?)", [("schema_version","2"), ("last_full_sync","1")])
+        con.execute("insert into tombstones values ('claude-code:old','claude-code','old',"
+                    "'password=EXAMPLEVALUE12345',1,'source_deleted')")
+        con.commit()
+        con.close()
+        db = sr.Store(target)
+        try:
+            self.assertFalse(db.get_meta("last_full_sync"))
+            self.assertEqual(db.con.execute("select title from tombstones").fetchone()[0], "password=[REDACTED]")
+            sr.run_sync(db)
+            self.assertEqual(db.get_session("claude-code:c1")["title_folded"], "reviewsessionrefdesign")
+        finally:
+            db.close()
+
+    def test_broken_config_is_preserved(self):
+        cfg = self.home / ".claude/settings.json"
+        for bad in ('{', '{"hooks":{"SessionStart":{"old":"handler"}}}'):
+            _write(cfg, bad)
+            self.cli("install-hooks", "--client", "claude", code=1)
+            self.assertEqual(cfg.read_text(encoding="utf-8"), bad)
+        _write(cfg, "{}")
+        self.assertIn("-X utf8", self.cli("install-hooks", "--client", "claude", "--dry-run"))
+
+    def test_partial_file_scan_and_recovery(self):
+        broken = self.add("unreadable", "Keep this")
+        removed = self.add("gone", "Gone")
+        self.sync()
+        removed.unlink()
+        self.add("new", "New session")
+        _write(broken, "{")
+        result = self.sync(only=["claude-code"])[0]
+        self.assertEqual((result["deleted"], result["new"]), (0, 1))
+        self.assertTrue(self.store.get_session("claude-code:unreadable"))
+        self.assertTrue(next(s for s in self.data("status")["sources"] if s["source"]=="claude-code")["warnings"])
+        self.assertTrue(self.data("get", "claude-code:unreadable", code=3)["unavailable"])
+        self.add("unreadable", "Recovered")
+        self.assertEqual(self.sync(only=["claude-code"])[0]["deleted"], 1)
+        self.assertEqual(self.store.get_session("claude-code:unreadable")["title"], "Recovered")
+
+    def test_bounded_fuzzy_scoring(self):
+        import session_ref_search as search
+        for i in range(1000):
+            self.store.upsert(dict(source="codex", session_id=str(i), title=f"Techne session ref project {i}"),
+                              commit=False)
+        self.store.con.commit()
+        with mock.patch.object(search, "fuzzy_score", wraps=search.fuzzy_score) as score:
+            self.assertTrue(sr.suggest_sessions(self.store, ["codex"], "techmee", fallback_recent=False))
+            self.assertLessEqual(score.call_count, 64)
+
+    def test_ag_cli_turn_and_unchanged_index(self):
+        shutil.copytree(self.home / ".gemini/antigravity", self.home / ".gemini/antigravity-cli")
+        self.sync()
+        prompt = "@antigravity-cli:ag1"
+        with mock.patch.object(self.store, "upsert") as upsert:
+            self.assertEqual(sr.load_live_session(self.store, "antigravity-cli:ag1")["status"], "ok")
+            upsert.assert_not_called()
+        for turn, expected in [("a", True), ("a", False), ("b", True)]:
+            self.assertEqual(bool(json.loads(self.hook(prompt, "antigravity", turnId=turn))["injectSteps"]), expected)
+
+    def test_simultaneous_cold_hooks(self):
+        processes = [subprocess.Popen([sys.executable, "-B", str(SCRIPTS / "session_ref.py"),
+                                       "hook", "--client", "claude"], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(3)]
+        try:
+            for proc in processes:
+                proc.stdin.write(b'{"prompt":"@claude-code:c1"}')
+                proc.stdin.close()
+            for proc in processes:
+                self.assertEqual(proc.wait(timeout=15), 0, proc.stderr.read())
+                self.assertIn("claude-code:c1", proc.stdout.read().decode())
+        finally:
+            for proc in processes:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+                proc.stdout.close()
+                proc.stderr.close()
+
+    def test_partial_sync_and_scope(self):
+        self.sync(only=["claude-code"])
+        self.assertFalse(self.store.get_meta("last_full_sync"))
+        self.assertTrue(self.data("search", "增量索引", "--source", "codex"))
+        self.sync()
+        self.assertEqual({r["source"] for r in self.data("timeline", "--source", "claude")}, {"claude-code"})
+        self.assertEqual(set(self.data("projects", "--source", "claude")[0]["sources"]), {"claude-code"})
+        for query, opt, value in [("Review", "--project", "missingproject"), ("Review", "--since", "2037-01-01"),
+                                  ("codex:Review", "--source", "kiro"), ("claude", "--source", "codex")]:
+            self.assertEqual(self.data("search", query, opt, value), [])
+        hit = self.data("search", "Reviewsession 梳理", "--deep")[0]
+        self.assertNotEqual(hit["match"], "fuzzy")
+        self.assertEqual(sum(r["new"] for r in self.sync(full=True)), 0)
+
+    def test_live_long_messages_and_cold_get(self):
+        for size in (3999, 4000, 4001, 10000):
+            body = "x" * (size - 3) + "END"
+            self.add("long", "Long", body)
+            msg = self.data("get", "claude-code:long", "--max-chars", "0")["messages"][0]
+            self.assertEqual(msg["text"], body)
+            self.assertIn("END", self.cli("get", "claude-code:long", "--max-chars", "0"))
+            self.assertLessEqual(len(self.store.messages("claude-code:long")[0]["text"]), 4000)
+
+    def test_redaction_and_tombstone(self):
+        tag = "EXAMPLEVALUE12345"
+        p = self.add("mask", "alpha password=" + tag, '{"token":"' + tag + '"}')
+        self.sync()
+        for data in (self.store.get_session("claude-code:mask"), self.store.messages("claude-code:mask"),
+                     self.data("search", "alpha"), self.data("get", "claude-code:mask"), self.hook("@claude:alphax")):
+            self.assertNotIn(tag, str(data))
+        mirror = self.proj / ".chatref/other.md"
+        _write(mirror, "---\nsession_ref: 1\nkey: claude-code:c1\n---\n")
+        p.unlink()
+        self.data("get", "claude-code:mask", "--cwd", str(self.proj), code=2)
+        self.assertTrue(mirror.exists())
+        self.assertNotIn(tag, str(self.data("get", "claude-code:mask", code=2)))
+        self.add("mask", "Restored")
+        self.assertEqual(self.data("get", "claude-code:mask")["title"], "Restored")
+
+    def test_ref_roundtrip(self):
+        self.add("d2", "c1")
+        self.add("c9", "Review lunch")
+        self.add("fold1", "Claude Code")
+        self.add("fold2", "Claude Code usage")
+        self.sync()
+        self.assertIn('@"claude:Review session ref design"', self.cli("search", "Review session ref design"))
+        for prompt in ('参考@"claude:Review session ref design"，继续', '@claude-code:c1'):
+            self.assertIn("claude-code:c1", self.hook(prompt))
+        self.assertNotIn("[session-ref ref=", self.hook("@claude:Review"))
+        self.assertEqual(self.data("get", "claude:ClaudeCode")["key"], "claude-code:fold1")
+        self.assertEqual(self.data("search", "claude:ClaudeCode")[0]["key"], "claude-code:fold1")
+
+    def test_real_hook_pipes_and_writer(self):
+        self.add("utf", "中文测试", "更新成功🙂")
+        self.sync()
+        self.add("utf", "中文测试", "实时更新成功🙂")
+        lock = sr.acquire_sync_lock()
+        try:
+            self.store.con.execute("update sessions set last_seen=last_seen+1")
+            for client in ("claude", "codex", "antigravity"):
+                q = "参考@claude:中文测试，继续"
+                payload = json.dumps(dict(prompt=q, lastUserInput=q, conversationId="x"), ensure_ascii=False)
+                proc = subprocess.run([sys.executable, "-B", str(SCRIPTS / "session_ref.py"), "hook", "--client", client],
+                                      env=dict(os.environ, PYTHONIOENCODING="gbk"), input=payload.encode(),
+                                      capture_output=True, timeout=6)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn("实时更新成功🙂", str(json.loads(proc.stdout.decode())))
+        finally:
+            self.store.con.rollback()
+            lock.release()
+
+    def test_parse_failures_keep_index(self):
+        self.sync()
+        for source, key, path, sql in [
+            ("zcode", "s1", ".zcode/cli/db/db.sqlite", "ALTER TABLE message RENAME TO messages_v3"),
+            ("opencode", "ocv2", ".local/share/opencode/opencode.db",
+             "ALTER TABLE session_message RENAME COLUMN time_updated TO updated_at")]:
+            con = sqlite3.connect(self.home / path)
+            con.execute(sql)
+            con.commit()
+            con.close()
+            result = self.sync(only=[source])[0]
+            self.assertTrue(result["warnings"])
+            self.assertEqual(result["deleted"], 0)
+            self.assertEqual(sr.load_live_session(self.store, source+":"+key)["status"], "unavailable")
+        for source, key, path in [("kiro", "k1", ".kiro/sessions/k1.json"),
+                                  ("claude-code", "c1", ".claude/projects/proj-a/c1.jsonl")]:
+            _write(self.home / path, "{")
+            self.assertTrue(self.sync(only=[source])[0]["warnings"])
+            self.assertTrue(self.store.messages(source+":"+key))
+        self.assertEqual(self.store.con.execute("select count(*) from tombstones").fetchone()[0], 0)
+
+    def test_wal_copy_failure_and_grok_update(self):
+        self.sync()
+        con = sqlite3.connect(self.home / ".grok/agent-host-daemon/sessions/g1/session.sqlite")
+        try:
+            con.execute("pragma journal_mode=wal")
+            con.execute("pragma wal_autocheckpoint=0")
+            for i in range(2):
+                con.execute("insert into cursorDiskKV(key,value) values (?,?)",
+                            ("agentKv:blob:new%d" % i,json.dumps(dict(role="assistant",content="added%d" % i))))
+                con.commit()
+                with mock.patch.object(shutil, "copy2", side_effect=PermissionError("denied")):
+                    r = self.sync(only=["grok"])[0]
+                    self.assertTrue(r["warnings"])
+                    self.assertEqual(r["deleted"], 0)
+                self.assertEqual(self.sync(only=["grok"])[0]["updated"], 1)
+            self.assertIn("added1", str(self.store.messages("grok:g1")))
+        finally:
+            con.close()
+
+    def test_codex_metadata_and_dsh_rotation(self):
+        self.sync()
+        root = self.home / ".codex"
+        idx = root / "session_index.jsonl"
+        sid = json.loads(idx.read_text(encoding="utf-8"))["id"]
+        _jsonl(idx, [{"id": sid, "thread_name": "Renamed"}])
+        self.sync(only=["codex"])
+        self.assertEqual(self.store.get_session("codex:"+sid)["title"], "Renamed")
+        path = next((root / "sessions").rglob("*.jsonl"))
+        archived = root / "archived_sessions" / path.name
+        path.rename(archived)
+        self.assertNotIn(sid, self.hook("@codex:Renamed"))
+        self.sync(only=["codex"])
+        self.assertTrue(self.store.get_session("codex:"+sid)["archived"])
+        archived.rename(path)
+        self.sync(only=["codex"])
+        self.assertFalse(self.store.get_session("codex:"+sid)["archived"])
+        old = next((self.home / ".dsh").rglob("dsh1/session.v4.jsonl"))
+        new = old.with_name("session.v5.jsonl")
+        _write(new, old.read_text(encoding="utf-8")+json.dumps({"type":"session/title","data":{"title":"New"}})+"\n")
+        self.assertEqual(self.data("get", "deepseek-harness:dsh1")["title"], "New")
+
+    def test_ag_preview_snapshot_and_turns(self):
+        base = self.home / ".gemini/antigravity"
+        (base / "conversations/ag1.db").unlink()
+        path = base / "conversation_summaries.db"
+        con = sqlite3.connect(path)
+        try:
+            con.execute("pragma journal_mode=wal")
+            con.execute("update conversation_summaries set preview='预览摘要 password=EXAMPLEVALUE12345'")
+            con.execute("insert into conversation_summaries select 'ag2','Second',preview,step_count,last_modified_time,"
+                        "workspace_uris,status,project_id,parent_conversation_id,nesting_depth,last_user_input_time "
+                        "from conversation_summaries where conversation_id='ag1'")
+            con.commit()
+            with mock.patch.object(shutil, "copy2", wraps=shutil.copy2) as cp:
+                self.sync()
+                self.assertEqual(sum(c.args[0] == path for c in cp.call_args_list), 1)
+            self.assertNotIn("EXAMPLEVALUE", self.store.get_session("antigravity-app:ag1")["summary"])
+            for prompt, expected in [("@agy:Antigravity", True), ("@agy:Antigravity", False),
+                                     ("普通对话", False), ("@agy:Antigravity", True)]:
+                out = self.hook(prompt, "antigravity")
+                self.assertEqual("预览摘要" in out, expected)
+        finally:
+            con.close()
+
+    def test_empty_files_and_dsh_header_identity(self):
+        _write(self.home / ".codex/sessions/empty.jsonl", "")
+        # Empty 0-byte files must not poison full sync or deletion detection.
+        _write(self.home / ".workbuddy/projects/proj-a/empty0.jsonl", "")
+        _write(self.home / ".claude/projects/proj-a/empty0.jsonl", "")
+        _write(self.home / ".cursor/projects/f-Project-a/agent-transcripts/empty0/empty0.jsonl", "")
+        _jsonl(self.home / ".dsh/sessions/proj-a/empty-dsh/session.v1.jsonl", [
+            {"type": "session", "id": "empty-dsh", "cwd": "F:/Project/a", "createdAt": 1796000000000},
+        ])
+        # DeepSeek session whose header id differs from parent folder name.
+        _jsonl(self.home / ".dsh/sessions/proj-a/folder-name/session.v1.jsonl", [
+            {"type": "session", "id": "custom-header-id", "cwd": "F:/Project/a", "createdAt": 1796000000000},
+            {"type": "session/title", "seq": 1, "time": 1796000001000, "data": {"title": "DSH Custom ID"}},
+        ])
+        results = {r["source"]: r for r in self.sync()}
+        self.assertEqual(results["workbuddy"]["warnings"], [])
+        self.assertEqual(results["claude-code"]["warnings"], [])
+        self.assertEqual(results["cursor"]["warnings"], [])
+        self.assertEqual(results["codex"]["warnings"], [])
+        self.assertTrue(self.store.get_meta("last_full_sync"))
+        self.assertIsNone(self.store.get_session("deepseek-harness:empty-dsh"))
+        self.assertTrue(self.store.get_session("deepseek-harness:custom-header-id"))
+        # Second sync keeps custom-header-id unchanged without re-parsing.
+        dsh_res = self.sync(only=["deepseek-harness"])[0]
+        self.assertEqual((dsh_res["new"], dsh_res["updated"]), (0, 0))
+
+    def test_kiro_independent_metadata(self):
+        self.sync()
+        # Kiro: adding a new session in sessions.json must not invalidate existing sessions.
+        kdir = self.home / ".kiro/sessions"
+        idx = json.loads((kdir / "sessions.json").read_text(encoding="utf-8"))
+        idx.append({"sessionId": "k2", "title": "Kiro Second", "dateCreated": "1764400001000",
+                    "workspaceDirectory": str(self.proj)})
+        _write(kdir / "sessions.json", json.dumps(idx))
+        _write(kdir / "k2.json", json.dumps({"history": [{"message": {"role": "user", "content": "hi"}}]}))
+        k_res = self.sync(only=["kiro"])[0]
+        self.assertEqual((k_res["new"], k_res["updated"], k_res["unchanged"]), (1, 0, 1))
+
+    def test_grok_bad_meta_isolation(self):
+        self.sync()
+        # Grok: broken meta.json in one session does not abort syncing other sessions.
+        bad_grok = self.home / ".grok/agent-host-daemon/sessions/g_bad"
+        bad_grok.mkdir(parents=True, exist_ok=True)
+        _write(bad_grok / "meta.json", "{broken")
+        con = sqlite3.connect(bad_grok / "session.sqlite")
+        con.execute("create table cursorDiskKV (key text, value text)")
+        con.commit()
+        con.close()
+        g_res = self.sync(only=["grok"])[0]
+        self.assertTrue(g_res["warnings"])
+        self.assertEqual(g_res["unchanged"], 1)
+
+    def test_trae_bad_memory_isolation(self):
+        self.sync()
+        # Trae: broken memory file in one session does not abort syncing other sessions.
+        bad_trae = self.home / ".trae-cn/memory/projects/-f-Project-demo/20261204/session_memory_deadbeef.jsonl"
+        _write(bad_trae, "{broken")
+        t_res = self.sync(only=["trae"])[0]
+        self.assertTrue(t_res["warnings"])
+        self.assertEqual(t_res["unchanged"], 1)
+
+    def test_local_date_filter(self):
+        # Date filter uses local timezone consistently with fmt_time.
+        self.assertEqual(ad.fmt_time(sr._parse_when("2026-12-29", False)), "2026-12-29 00:00")
+        self.assertEqual(ad.fmt_time(sr._parse_when("2026-12-29", True)), "2026-12-29 23:59")
+
+    def test_secret_formats(self):
+        # Redaction: Base64/JWT Bearer, Google API key, bare JWT, PEM private key, without false positives.
+        self.assertEqual(
+            ad.redact("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc+def/ghi=="),
+            "Authorization: Bearer [REDACTED]",
+        )
+        self.assertEqual(ad.redact("AIzaSyDummyGoogleApiKey1234567890abcd"), "[REDACTED]")
+        self.assertEqual(
+            ad.redact("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"),
+            "[REDACTED]",
+        )
+        self.assertEqual(
+            ad.redact("-----BEGIN RSA PRIVATE KEY-----\nabc123\n-----END RSA PRIVATE KEY-----"),
+            "[REDACTED]",
+        )
+        self.assertEqual(ad.redact("token=512 password: None secret = True"), "token=512 password: None secret = True")
+
+    def test_indexed_empty_is_not_deleted(self):
+        self.sync()
+        keys = ["claude-code:c1", "qoder:q1", "cursor:cur1", "workbuddy:wb1", "deepseek-harness:dsh1",
+                "codex:11111111-1111-1111-1111-111111111111"]
+        saved = {}
+        for key in keys:
+            path = Path(self.store.get_session(key)["source_path"])
+            saved[path] = path.read_bytes()
+            path.write_bytes(b"")
+        for full in (False, True):
+            self.assertFalse(sum(r["deleted"] for r in self.sync(full=full)))
+            for key in keys:
+                self.assertEqual(sr.load_live_session(self.store, key)["status"], "unavailable", key)
+                self.assertTrue(self.store.messages(key))
+        self.assertNotIn("[session-ref ref=", self.hook("@claude-code:c1"))
+        self.assertEqual(self.store.con.execute("select count(*) from tombstones").fetchone()[0], 0)
+        for path, content in saved.items():
+            path.write_bytes(content)
+        self.assertEqual(sum(r["new"] for r in self.sync()), 0)
+        self.assertEqual(sr.load_live_session(self.store, keys[0])["status"], "ok")
+
+    def test_empty_rotation_and_unrelated_deletion(self):
+        self.sync()
+        path = Path(self.store.get_session("deepseek-harness:dsh1")["source_path"])
+        active = path.with_name("session.v5.jsonl")
+        _jsonl(active, [{"type": "session", "id": "dsh1"}])
+        other = Path(self.store.get_session("deepseek-harness:dshsub")["source_path"])
+        other.unlink()
+        self.assertEqual(self.sync(only=["deepseek-harness"])[0]["deleted"], 1)
+        self.assertIsNone(self.store.get_session("deepseek-harness:dshsub"))
+        self.assertTrue(self.store.get_session("deepseek-harness:dsh1"))
+        self.assertEqual(sr.load_live_session(self.store, "deepseek-harness:dsh1")["status"], "unavailable")
+
+    def test_short_numeric_password(self):
+        for name in ("password", "passwd", "secret", "api_key", "access_token", "refresh_token", "PIN", "auth_token"):
+            self.assertEqual(ad.redact(name + "=9876"), name + "=[REDACTED]")
+        self.assertEqual(ad.redact("token=512"), "token=512")
+        self.assertEqual(ad.redact("-----BEGIN PRIVATE KEY-----\npartial"), "[REDACTED]")
+        path = self.add("numeric", "Test password=9876", "secret=9876")
+        self.sync()
+        for result in (self.data("search", "Test"), self.data("get", "claude-code:numeric"),
+                       self.hook("@claude-code:numeric")):
+            self.assertNotIn("password=9876", str(result))
+            self.assertNotIn("secret=9876", str(result))
+        path.unlink()
+        self.sync()
+        self.assertNotIn("password=9876", str(self.data("get", "claude-code:numeric", code=2)))
+
+    def test_redaction_version_migrates_existing_v3(self):
+        import session_ref_store as storage
+        self.sync()
+        con = self.store.con
+        marker = "AIzaSyDummyGoogleApiKey1234567890abcd"
+        con.execute("delete from meta where k='redaction_version'")
+        con.execute("update sessions set title=?, title_folded=?, summary=? where key='claude-code:c1'",
+                    (marker, marker.lower(), marker))
+        con.execute("update messages set text=? where session_key='claude-code:c1'", (marker,))
+        con.execute("insert into tombstones values ('claude-code:old','claude-code','old',?,1,'deleted')", (marker,))
+        con.commit()
+        reopened = sr.Store()
+        try:
+            self.assertEqual(reopened.get_meta("redaction_version"), str(storage.REDACTION_VERSION))
+            self.assertTrue(reopened.get_session("claude-code:c1"))
+            for table in ("sessions", "messages", "tombstones"):
+                for row in con.execute("select * from " + table):
+                    self.assertNotIn(marker.lower(), str(tuple(row)).lower())
+        finally:
+            reopened.close()
+
+    def test_incremental_preserves_legacy_full_sync_time(self):
+        self.sync()
+        self.store.set_meta("last_full_sync", "1")
+        self.store.con.execute("delete from meta where k in ('last_full_attempt', 'full_cycle_start')")
+        self.store.con.commit()
+        self.sync()
+        self.assertEqual(self.store.get_meta("last_full_sync"), "1")
+        self.assertTrue(sr.full_sync_due(self.store))
+
+    def test_full_retry_cooldown_and_scope(self):
+        self.sync()
+        self.store.set_meta("last_full_sync", "1")
+        broken = self.home / ".kiro/sessions/k1.json"
+        old = broken.read_bytes()
+        _write(broken, "{")
+        self.sync(full=True)
+        self.assertEqual(self.store.get_meta("last_full_sync"), "1")
+        self.assertFalse(sr.full_sync_due(self.store))
+        broken.write_bytes(old)
+        with mock.patch.object(ad, "now_ms", return_value=ad.now_ms() + 3600_000):
+            self.assertTrue(sr.full_sync_due(self.store))
+            with mock.patch.object(ad.ClaudeCodeAdapter, "iter_sessions", side_effect=AssertionError("healthy source")) as scan:
+                self.cli("sync", "--full", "--background")
+                scan.assert_not_called()
+            self.assertFalse(sr.full_sync_due(self.store))
+            self.assertNotEqual(self.store.get_meta("last_full_sync"), "1")
+
+    def test_message_budget_boundary(self):
+        first = {"role": "user", "text": "a" * 80}
+        budget = len("### 用户\n\n" + first["text"] + "\n")
+        for size in (1, budget - 1, budget, budget + 1, budget + 2):
+            self.assertLessEqual(len(sr._render_messages([first, first], size, None)), size)
+            self.assertLessEqual(len(sr._render_messages([], size, None)), size)
+
+    def test_hook_complete_envelopes(self):
+        titles = [c * 140 for c in "ABC"]
+        for title in titles:
+            self.add(title[0], title, "long body " * 1000)
+        self.sync()
+        prompt = " ".join("@claude:" + title for title in titles)
+        for budget in (6000, 700, 300, 60):
+            with mock.patch("sys.stdin", io.StringIO(json.dumps({"prompt": prompt}))):
+                out = self.cli("hook", "--client", "codex", "--max-chars", str(budget))
+            ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+            self.assertLessEqual(len(ctx), budget)
+            self.assertEqual(ctx.count("[session-ref ref="), ctx.count("[/session-ref]"))
+            if budget == 6000:
+                self.assertEqual(ctx.count("[/session-ref]"), 3)
+            else:
+                self.assertIn("省略", ctx)
+
+    def test_ag_turn_claim_recovery(self):
+        import session_ref_hook as hook
+        self.sync()
+        token = hook._turn_state("session", "message")
+        self.assertTrue(token)
+        self.assertIsNone(hook._turn_state("session", "message"))
+        with mock.patch.object(ad, "now_ms", return_value=ad.now_ms() + 61000):
+            retry = hook._turn_state("session", "message")
+            self.assertTrue(retry)
+            hook._turn_state("session", "message", token, False)
+            self.assertIsNone(hook._turn_state("session", "message"))
+            hook._turn_state("session", "message", retry, False)
+            self.assertTrue(hook._turn_state("session", "message"))
+
+    def test_ag_concurrent_turns(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.sync()
+        def submit(cid):
+            payload = {"lastUserInput": "@claude-code:c1", "conversationId": cid, "turnId": "round"}
+            proc = subprocess.run([sys.executable, "-B", str(SCRIPTS / "session_ref.py"), "hook",
+                                   "--client", "antigravity"], input=json.dumps(payload).encode(),
+                                  capture_output=True, check=True, timeout=20)
+            return bool(json.loads(proc.stdout)["injectSteps"])
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            ids = ["a", "b", "a", "b", "c", "c"]
+            self.assertEqual(sum(pool.map(submit, ids)), 3)
+            self.assertFalse(any(pool.map(submit, set(ids))))
+
+    def test_latest_duplicate_on_live_read(self):
+        self.sync()
+        old = Path(self.store.get_session("claude-code:c1")["source_path"])
+        other = old.parents[1] / "other/c1.jsonl"
+        _jsonl(other, [{"type":"user", "message":{"content":"new copy"}}])
+        os.utime(old, (1600000000, 1600000000))
+        os.utime(other, (1700000000, 1700000000))
+        self.assertIn("new copy", str(self.data("get", "claude-code:c1")))
+        self.assertEqual(Path(self.store.get_session("claude-code:c1")["source_path"]), other)
+
+    def test_dsh_rotated_custom_id_isolated(self):
+        root = self.home / ".dsh/sessions"
+        path = root / "zz/folder/session.v4.jsonl"
+        rows = [{"type":"session", "id":"header-id"}, {"type":"session/title","data":{"title":"before"}}]
+        _jsonl(path, rows)
+        self.sync()
+        rows[-1]["data"]["title"] = "after"
+        _jsonl(path.with_name("session.v5.jsonl"), rows)
+        _write(root / "aa/bad/session.v5.jsonl", "{")
+        self.assertEqual(self.data("get", "deepseek-harness:header-id")["title"], "after")
+
+    def test_ag_fts_only_edit(self):
+        path = self.home / ".gemini/antigravity/conversation_summaries.db"
+        con = sqlite3.connect(path)
+        try:
+            con.execute("create table conversations_fts(conversation_id text,user_body text,agent_body text,"
+                        "chunk_index int,archived int)")
+            con.execute("insert into conversations_fts values ('ag1','question','first',0,0)")
+            con.commit()
+            self.sync()
+            for operation, body in [("sync", "other"), ("get", "third")]:
+                con.execute("update conversations_fts set agent_body=?", (body,))
+                con.commit()
+                if operation == "sync":
+                    self.assertEqual(self.sync(only=["antigravity-app"])[0]["updated"], 1)
+                else:
+                    self.assertTrue(self.data("get", "antigravity-app:ag1")["index_updated"])
+                self.assertIn(body, str(self.store.messages("antigravity-app:ag1")))
+            self.assertEqual(self.sync(only=["antigravity-app"])[0]["unchanged"], 1)
+        finally:
+            con.close()
+
+    def test_target_date_uses_local_rules(self):
+        from datetime import datetime, timezone, timedelta
+        # The current UTC offset must not be attached to a different local date.
+        with mock.patch.object(sr, "datetime", wraps=datetime) as dt:
+            dt.now.return_value = mock.Mock()
+            dt.now.return_value.astimezone.return_value.tzinfo = timezone(timedelta(hours=-5))
+            for month in (1, 7):
+                day = datetime(2026, month, 1)
+                self.assertEqual(sr._parse_when(str(day.date())), int(day.timestamp() * 1000))
+                self.assertEqual(sr._parse_when(str(day.date()), True), int((day+timedelta(days=1)).timestamp()*1000)-1)
 
 
 if __name__ == "__main__":
