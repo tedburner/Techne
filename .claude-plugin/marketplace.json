@@ -1,14 +1,14 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "my-skills",
-  "description": "Personal Agent Skills collection for Claude Code, Codex, and Antigravity: article-translate, git-commit, janitor, maestro, minesweeper, repo-architecture-flow, s3-upload, shipyard, tech-graph.",
+  "description": "Personal Agent Skills collection for Claude Code, Codex, and Antigravity: article-translate, git-commit, janitor, maestro, minesweeper, repo-architecture-flow, s3-upload, session-ref, shipyard, tech-graph.",
   "owner": {
     "name": "tedburner"
   },
   "plugins": [
     {
       "name": "my-skills",
-      "description": "Installs the full My Skills toolkit (9 skills): /my-skills:article-translate, /my-skills:git-commit, /my-skills:janitor, /my-skills:maestro, /my-skills:minesweeper, /my-skills:repo-architecture-flow, /my-skills:s3-upload, /my-skills:shipyard, /my-skills:tech-graph.",
+      "description": "Installs the full My Skills toolkit (10 skills): /my-skills:article-translate, /my-skills:git-commit, /my-skills:janitor, /my-skills:maestro, /my-skills:minesweeper, /my-skills:repo-architecture-flow, /my-skills:s3-upload, /my-skills:session-ref, /my-skills:shipyard, /my-skills:tech-graph.",
       "version": "1.0.0",
       "category": "development",
       "source": "./",
@@ -92,6 +92,18 @@
       "version": "1.0.0",
       "category": "development",
       "source": "./skills/s3-upload",
+      "homepage": "https://github.com/tedburner/my-skills",
+      "skills": [
+        "./"
+      ],
+      "strict": false
+    },
+    {
+      "name": "my-skills-session-ref",
+      "description": "跨客户端检索并引用本地历史会话（Antigravity、Claude Code、Codex、Qoder、WorkBuddy、Kiro、Grok、ZCode、Trae、Cursor），支持技能模式与 .chatref 镜像的 @ 引用；读取时回源实时校验，只读、不联网、源删即删。",
+      "version": "1.0.0",
+      "category": "development",
+      "source": "./skills/session-ref",
       "homepage": "https://github.com/tedburner/my-skills",
       "skills": [
         "./"

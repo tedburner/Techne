@@ -1,0 +1,4 @@
+interface:
+  display_name: "Session Ref 会话引用"
+  short_description: "跨客户端搜索并引用本地历史会话，支持技能与 @ 镜像回源实时读取，只读且保留来源"
+  default_prompt: "使用 $session-ref 同步并搜索我的历史会话，找到后在回源读取前先让我确认要引用哪一条。"

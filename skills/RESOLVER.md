@@ -1,6 +1,6 @@
 # Skills Resolver — 路由、消歧与串联指南
 
-本文件为 `my-skills` 仓库 9 个技能的统一路由与消歧索引，由 `scripts/validate_skills.py` 校验覆盖一致性。新增、更名或调整技能边界时须同步更新本表。
+本文件为 `my-skills` 仓库 10 个技能的统一路由与消歧索引，由 `scripts/validate_skills.py` 校验覆盖一致性。新增、更名或调整技能边界时须同步更新本表。
 
 ---
 
@@ -17,6 +17,7 @@
 | `tech-graph` | `/tech-graph` | 将技术文章、工具清单、选型资料绘制成信息图（SVG + PNG） | 从代码仓库提取真实架构拓扑 |
 | `article-translate` | `/article-translate` | 技术文章、文档、论文、博客、Newsletter 的三步精译、长文续译或译文润色 | 单个词义查询或语法答疑 |
 | `s3-upload` | `/s3-upload` | 预览并上传博客图片/附件到 COS/OSS/S3/R2、生成 Markdown 链接、删单对象 | 仅编辑本地文章或移除本地引用（不操作云端） |
+| `session-ref` | `/session-ref` | 搜索/回源引用 Antigravity、Claude Code、Codex、Qoder、WorkBuddy、Kiro、Grok、ZCode、Trae、Cursor 的本地历史会话，生成 `.chatref` 镜像供 `@` 引用，跨项目时间线对比 | 修改/删除任意客户端会话、抓取 ChatGPT/Work 云端会话、把摘要当逐字原文 |
 
 ---
 
@@ -29,6 +30,7 @@
 | `/shipyard` vs `/maestro`（`plan` / `check`） | 需要把方案落盘为 `design.md` / `hld.md` / `tasks.md` 并跨会话跟踪用 `/shipyard`；需要让外部模型独立构思或对已有方案挑刺用 `/maestro`。两者常串联使用。 |
 | `/repo-architecture-flow` vs `/tech-graph` | 证据来自**真实代码库**（模块、调用链、数据流）且需要可编辑 Draw.io 用 `/repo-architecture-flow`；素材来自**文章/清单/选型笔记**做知识卡片/信息图用 `/tech-graph`。 |
 | `/janitor` vs `/git-commit` | 先用 `/janitor` 清代码残留、对文档和规则；确认工作树干净可控后，再用 `/git-commit` 拟稿、核查敏感风险并提交。 |
+| `/session-ref` vs `/maestro` | 需要找回**本机历史会话的结论或出处**（跨客户端搜索、回源读取、`@` 镜像）用 `/session-ref`；需要**调用外部模型实时会诊或派活**用 `/maestro`。两者可串联：先 `/session-ref` 取回旧结论，再交 `/maestro` 挑刺。 |
 
 ---
 
