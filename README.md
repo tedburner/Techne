@@ -23,9 +23,29 @@ Techne（古希腊语 τέχνη，技艺）——个人 Agent 工具仓库，�
 
 ### 方式一：发给 Agent 自动安装（推荐）
 
-将下面这段提示词直接发给 Claude Code、Codex、Antigravity 或其他可执行本地命令的 Agent（可按需把「全部技能」改为单个技能名，如 `article-translate`）：
+把下面这句话发给能执行本地命令的 Agent。可以一次选择多个客户端，也可以直接在提示词中指定范围。
 
-> 请帮我安装 `https://github.com/tedburner/techne` 中的全部技能（或仅安装 `skills/<技能名>`）。先克隆或拉取仓库，按当前客户端对应的 skills 目录安装：Claude Code 用 `~/.claude/skills/`，Codex 用 `~/.agents/skills/`，Antigravity 用 `~/.gemini/config/skills/`（优先）或 `~/.agents/skills/`，通过复制或软链放入。保留我已有的其他技能，遇到同名冲突先向我确认再覆盖；若安装 `s3-upload` 请提示我按需安装 `requirements.txt`；若安装 `session-ref`，请先运行 `install-hooks --client all --dry-run` 给我确认后再安装 Hook。安装完成后核对文件并告诉我安装路径与结果。
+> 请按 https://github.com/tedburner/techne 的 README「Agent 安装流程」帮我安装 Techne。先让我选择客户端和安装内容，确认计划后再写入。
+
+**指定范围的示例**
+
+> 请按 https://github.com/tedburner/techne 的 README「Agent 安装流程」，只给 Claude Code 和 Codex 安装 `session-ref`，只为 Codex 启用 Hook，不安装 Rules。
+
+#### Agent 安装流程
+
+1. **选择客户端（可多选）**。只读检查本机的应用、命令和配置目录，列出 Antigravity、Claude Code、Codex 或「全部已检测到的客户端」。标明检测结果，允许手动指定。Codex 包含 CLI、ChatGPT 桌面端的 Codex 模式和 IDE 扩展，按同一目标处理。用户已指定的选项直接沿用。
+2. **选择安装内容**。让用户选择全部技能或指定技能，也可单独选择常驻 Rules。若已安装或本次选择了 `session-ref`，询问哪些目标需要自动引用 Hook。Rules 和 Hook 均可跳过，不默认启用。
+3. **预览并确认**。复用本地仓库或克隆到新目录。按下表列出每个目标的实际路径、拟新增或更新的文件、同名冲突及共享目录影响。确认后再复制或软链整个技能目录，并按选择安装 Rules。保留无关文件，未经确认不覆盖。
+4. **按需配置 Hook**。先核对目标端的 `session-ref` 副本，再按下方示例逐端运行 `--dry-run`。展示脱敏后的配置变更，得到确认后仅对选中的客户端执行安装。若预览提示回退到当前脚本，先检查安装路径。
+5. **核验并反馈**。逐端核对 `SKILL.md`、脚本和所选配置，报告安装路径、成功项、跳过项及失败原因。安装了 `s3-upload` 时提醒按需安装其 `requirements.txt`；启用 Codex Hook 时提醒用户在 `/hooks` 中审核并信任。
+
+| 安装目标 | 默认技能目录 | Hook 的 `--client` | Rules 的目标参数 |
+|---|---|---|---|
+| Antigravity | `~/.gemini/config/skills/` | `antigravity` | `antigravity` |
+| Claude Code | `~/.claude/skills/` | `claude` | `claude-code` |
+| Codex | `~/.agents/skills/` | `codex` | `codex` |
+
+Antigravity 也会读取 Codex 使用的 `~/.agents/skills/`。只选 Antigravity 时优先使用其专属目录。只选 Codex 时，Antigravity 也可能发现该技能，但不会因此安装 Hook。选择安装目标不会限制 `session-ref` 检索的会话来源。
 
 ### 方式二：作为 Plugin 安装（Claude Code / Antigravity / Codex）
 
@@ -37,23 +57,17 @@ Techne（古希腊语 τέχνη，技艺）——个人 Agent 工具仓库，�
 
 ### 方式三：手动安装技能
 
-克隆仓库后，将 `skills/<技能名>` 复制或软链到对应客户端的 skills 目录即可（路由与消歧见 [skills/RESOLVER.md](skills/RESOLVER.md)）：
+克隆仓库后，将整个 `skills/<技能名>` 复制或软链到 [Agent 安装流程](#agent-安装流程) 表格中的默认技能目录。技能路由与消歧见 [skills/RESOLVER.md](skills/RESOLVER.md)。
 
 ```text
 git clone https://github.com/tedburner/techne.git
 ```
 
-| 客户端 | 常见 Skills 目录 |
-|--------|-------------------|
-| Claude Code | `~/.claude/skills/`（不扫描 `.agents/`） |
-| Codex | `~/.agents/skills/`，项目级 `.agents/skills/`（`~/.codex/` 主要用于配置与子智能体） |
-| Antigravity | `~/.gemini/config/skills/`（优先）或 `~/.agents/skills/`，项目级 `.agents/skills/` |
-
-Claude Code 必须使用 `.claude/skills/`；Codex 与 Antigravity 共用 `~/.agents/skills/`，同名时 Antigravity 优先 `~/.gemini/config/skills/`。
+Codex 和 Antigravity 也支持项目级 `.agents/skills/`。Claude Code 不扫描 `.agents/`，请使用 `.claude/skills/`。Antigravity 遇到同名技能时优先使用 `~/.gemini/config/skills/`。
 
 ### 可选：安装 Session Ref Hook（`@agent:标题` 自动引用）
 
-`session-ref` 的 Hook 不会随技能复制自动写入客户端配置，安装好技能后需执行一次安装命令。脚本会按客户端解析各自的已安装副本路径，找不到才回退当前运行脚本并警告：
+`session-ref` 的 Hook 不会随技能复制自动写入客户端配置。请先装好技能，再选择需要自动引用的客户端。脚本会按客户端解析各自的已安装副本路径，找不到时回退到当前脚本并警告。
 
 | 客户端 | 需安装到 | Hook 写入位置 |
 |--------|----------|---------------|
@@ -61,12 +75,22 @@ Claude Code 必须使用 `.claude/skills/`；Codex 与 Antigravity 共用 `~/.ag
 | Codex | `~/.agents/skills/session-ref/` | `~/.codex/hooks.json` |
 | Antigravity | `~/.gemini/config/skills/session-ref/`（优先）或 `~/.agents/skills/session-ref/` | `~/.gemini/config/hooks.json` |
 
+以下命令在仓库根目录运行，以 Codex 为例。多选时分别使用 `claude`、`codex` 或 `antigravity`，只有明确选择全部三端时才使用 `--client all`。省略 `--client` 也会选中全部三端。
+
 ```bash
-# 任选一个已安装副本运行；按环境把 python 换成 python3 或 py -3
-python -B ~/.claude/skills/session-ref/scripts/session_ref.py install-hooks --client all --dry-run
-python -B ~/.claude/skills/session-ref/scripts/session_ref.py install-hooks --client all
-# 卸载只移除 session-ref 自己的 Hook 条目
-python -B ~/.claude/skills/session-ref/scripts/session_ref.py install-hooks --client all --uninstall
+python -B skills/session-ref/scripts/session_ref.py install-hooks --client codex --dry-run
+```
+
+确认脚本路径和预览内容后，执行安装。
+
+```bash
+python -B skills/session-ref/scripts/session_ref.py install-hooks --client codex
+```
+
+如需卸载，只移除该客户端的 Session Ref Hook。
+
+```bash
+python -B skills/session-ref/scripts/session_ref.py install-hooks --client codex --uninstall
 ```
 
 - 安装幂等，保留已有 Hook 与其他配置；配置文件不是合法 JSON 时拒绝写入；`--dry-run` 会打码已有配置中的密钥。
