@@ -12,7 +12,7 @@
 | `workbuddy` | WorkBuddy | `~/.workbuddy/projects/<project>/<session>.jsonl` | JSONL：`type=message` 的 `content` 块 + `ai-title` 记录 | 用户消息剥离 `system-reminder`，优先取 `<user_query>` |
 | `kiro` | Kiro IDE / CLI | `~/.kiro/sessions/*.json` + `sessions.json`；IDE 目录见下 | `history[].message`（content 为字符串或文本块数组） | 未绑定工作区的会话项目为“未标注” |
 | `grok` | Grok Build / Grok Bot | `~/.grok/agent-host-daemon/sessions/<id>/{session.sqlite,meta.json}` | SQLite `cursorDiskKV` 的 `agentKv:blob:*` JSON（role/content）；meta 提供标题与归档 | 只取 user/assistant 消息；系统提示与工具噪声跳过 |
-| `zcode` | ZCode | `~/.zcode/cli/db/db.sqlite` | SQLite：`session` + `message` + `part`（`part.data.type=text`） | 带 WAL 时复制快照再读；子代理默认不在搜索/镜像里 |
+| `zcode` | ZCode | `~/.zcode/cli/db/db.sqlite` | SQLite：`session` + `message` + `part`（`part.data.type=text`） | 带 WAL 时复制快照再读；子代理默认不在搜索里 |
 | `trae` | Trae IDE（摘要）/ Trae CLI | `~/.trae-cn/memory/projects/<slug>/<日期>/session_memory_<sid>.jsonl`；`~/.trae/cli/state_5.sqlite` 的 `threads` + `rollout_path` | IDE：把每日 memory 摘要聚合为 `kind=digest` 会话；CLI：按 rollout JSONL 解析 | IDE 主会话库 `ModularData/ai-agent/database.db` 为加密格式，不解析；仅摘要时不能当逐字原文 |
 | `cursor` | Cursor Agent | `~/.cursor/projects/<project>/agent-transcripts/<sid>/<sid>.jsonl` | JSONL：`{role, message.content}` | 仅发现本地已有 transcript 的会话；项目路径从目录名回推 |
 

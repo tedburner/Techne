@@ -55,7 +55,7 @@ class SessionRefTestBase(unittest.TestCase):
         self.env_patch.start()
         for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "QODER_HOME", "WORKBUDDY_HOME",
                     "KIRO_HOME", "GROK_HOME", "ZCODE_HOME", "TRAE_HOME", "TRAE_CN_HOME",
-                    "CURSOR_HOME", "GEMINI_HOME"):
+                    "CURSOR_HOME", "GEMINI_HOME", "ANTIGRAVITY_CONFIG_DIR"):
             os.environ.pop(key, None)
         self.store = sr.Store()
         self._build_fixtures()
@@ -220,13 +220,16 @@ class TestSessionRef(SessionRefTestBase):
         self.assertEqual(by["cursor"]["new"], 1)
         self.assertEqual(by["antigravity-app"]["new"], 1)
 
-        # Chinese substring search across sources
-        hits = sr.search_sessions(self.store, "方案")
-        keys = [h["key"] for h in hits]
-        self.assertIn("claude-code:c1", keys)
+        # Title index by default; body hits only with deep=True
+        self.assertEqual(sr.search_sessions(self.store, "方案"), [])
+        deep_hits = sr.search_sessions(self.store, "方案", deep=True)
+        self.assertIn("claude-code:c1", [h["key"] for h in deep_hits])
+        title_hits = sr.search_sessions(self.store, "Review")
+        self.assertEqual([h["key"] for h in title_hits], ["claude-code:c1"])
+        self.assertTrue(sr.search_sessions(self.store, "增量索引"))  # codex title
         # sidechain / tool noise excluded
-        self.assertEqual(sr.search_sessions(self.store, "sidechain noise"), [])
-        self.assertEqual(sr.search_sessions(self.store, "tool noise"), [])
+        self.assertEqual(sr.search_sessions(self.store, "sidechain noise", deep=True), [])
+        self.assertEqual(sr.search_sessions(self.store, "tool noise", deep=True), [])
         # WorkBuddy system-reminder stripped
         wb = self.store.get_session("workbuddy:wb1")
         self.assertIn("WorkBuddy 真实提问", self.store.messages("workbuddy:wb1")[0]["text"])
@@ -240,7 +243,7 @@ class TestSessionRef(SessionRefTestBase):
         self.assertTrue(sr.search_sessions(self.store, "zebra", include_archived=True))
 
         # source-specific filters
-        only_k = sr.search_sessions(self.store, "提问", sources=["kiro"])
+        only_k = sr.search_sessions(self.store, "提问", sources=["kiro"], deep=True)
         self.assertEqual([h["key"] for h in only_k], ["kiro:k1"])
         # project filter
         proj_hits = sr.search_sessions(self.store, "会话", project=str(self.proj))
@@ -250,35 +253,33 @@ class TestSessionRef(SessionRefTestBase):
     def test_get_refreshes_and_detects_deletion(self):
         self.sync()
         claude = self.home / ".claude" / "projects" / "proj-a" / "c1.jsonl"
+        # resolve by agent:title reference
+        row = self.store.get_session("claude-code:c1")
+        self.assertEqual(sr.format_ref(row), "claude:Review session ref design")
         # append a new message to source; get must see it without sync
         with open(claude, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"type": "user", "timestamp": "2026-12-01T10:05:00Z",
+            fh.write(json.dumps({"type": "user", "timestamp": "2026-12-05T10:00:00Z",
                                  "cwd": str(self.proj), "message": {"role": "user", "content": "新增实时问题"}}) + "\n")
         out = io.StringIO()
         with redirect_stdout(out):
-            code = sr.main(["--cwd", str(self.proj), "get", "claude-code:c1", "--max-chars", "0"])
+            code = sr.main(["--cwd", str(self.proj), "get", "claude:Review session ref design", "--max-chars", "0"])
         self.assertEqual(code, 0)
         self.assertIn("新增实时问题", out.getvalue())
-        # index was updated by get
-        self.assertIn("新增实时问题", " ".join(m["text"] for m in self.store.messages("claude-code:c1")))
-
-        # mirror then delete source and verify get + mirror cleanup
-        sr.run_mirror(self.store, self.proj, quiet=True)
-        mirror_files = list((self.proj / ".chatref").glob("*-claude-code-*.md"))
-        self.assertEqual(len(mirror_files), 1)
+        self.assertIn("@claude:Review session ref design", out.getvalue())
+        # exact source:session_id key form still works
         out = io.StringIO()
         with redirect_stdout(out):
-            code = sr.main(["--cwd", str(self.proj), "get", str(mirror_files[0]), "--max-chars", "200"])
+            code = sr.main(["--cwd", str(self.proj), "get", "claude-code:c1", "--max-chars", "50"])
         self.assertEqual(code, 0)
-        self.assertIn("新增实时问题", out.getvalue())
+        # index was updated by get
+        self.assertIn("新增实时问题", " ".join(m["text"] for m in self.store.messages("claude-code:c1")))
 
         claude.unlink()
         out = io.StringIO()
         with redirect_stdout(out):
-            code = sr.main(["--cwd", str(self.proj), "get", "claude-code:c1"])
+            code = sr.main(["--cwd", str(self.proj), "get", "claude:Review session ref design"])
         self.assertEqual(code, 2)
         self.assertIn("已删除", out.getvalue())
-        self.assertFalse(mirror_files[0].exists())
         self.assertIsNone(self.store.get_session("claude-code:c1"))
         row = self.store.con.execute("select * from tombstones where key='claude-code:c1'").fetchone()
         self.assertIsNotNone(row)
@@ -293,35 +294,20 @@ class TestSessionRef(SessionRefTestBase):
         self.assertEqual(res["cursor"]["deleted"], 1)
         self.assertIsNone(self.store.get_session("cursor:cur1"))
 
-    def test_mirror_scope_markers_and_archive(self):
+    def test_legacy_mirror_cleanup_and_archive(self):
         self.sync()
-        # other project session should not be mirrored
-        _jsonl(self.home / ".claude" / "projects" / "other" / "c2.jsonl", [
-            {"type": "user", "timestamp": "2026-12-02T10:00:00Z", "cwd": str(self.root / "projB"),
-             "message": {"role": "user", "content": "另一个项目的会话"}},
-        ])
-        self.sync()
-        out = sr.run_mirror(self.store, self.proj, quiet=True)
         mdir = self.proj / ".chatref"
-        names = [p.name for p in mdir.glob("*.md")]
-        self.assertTrue(any("claude-code" in n for n in names))
-        self.assertFalse(any("c2" in (mdir / n).read_text(encoding="utf-8") for n in names))
-        # archived codex excluded, unmanaged file preserved, stale managed removed
         _write(mdir / "notes.md", "user notes")
-        _write(mdir / "stale.md", "---\nsession_ref: 1\nkey: \"claude-code:gone\"\n---\nold")
-        res = sr.run_mirror(self.store, self.proj, quiet=True)
+        _write(mdir / "old.md", "---\nsession_ref: 1\nkey: \"claude-code:gone\"\n---\nold")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = sr.main(["--cwd", str(self.proj), "clean", "--mirror"])
+        self.assertEqual(code, 0)
         self.assertTrue((mdir / "notes.md").exists())
-        self.assertFalse((mdir / "stale.md").exists())
-        all_text = "\n".join((mdir / n).read_text(encoding="utf-8") for n in [p.name for p in mdir.glob("*.md")])
-        self.assertNotIn("zebra", all_text)  # archived excluded
-        # mirror file is pointer only, not full body
-        mirror = next(mdir.glob("*claude-code*.md"))
-        content = mirror.read_text(encoding="utf-8")
-        self.assertIn("session_ref: 1", content)
-        self.assertNotIn("方案分为技能模式和", content)
-        # all projects includes projB
-        res_all = sr.run_mirror(self.store, self.proj, all_projects=True, quiet=True)
-        self.assertGreater(res_all["matched"], res["matched"])
+        self.assertFalse((mdir / "old.md").exists())
+        # archived sessions hidden from title search unless requested
+        self.assertEqual(sr.search_sessions(self.store, "zebra"), [])
+        self.assertTrue(sr.search_sessions(self.store, "zebra", include_archived=True, deep=True))
 
     def test_incremental_sync_unchanged(self):
         self.sync()
@@ -380,6 +366,176 @@ class TestSessionRef(SessionRefTestBase):
         res = {r["source"]: r for r in self.sync()}
         self.assertEqual(res["zcode"]["updated"], 0)
         self.assertEqual(res["zcode"]["unchanged"], 1)
+
+
+    def test_alias_resolution_and_suggestions(self):
+        self.sync()
+        res = sr.resolve_ref(self.store, "claude:Review session ref design")
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["row"]["key"], "claude-code:c1")
+        self.assertEqual(sr.resolve_ref(self.store, "codex:Codex 增量索引")["row"]["key"],
+                         "codex:11111111-1111-1111-1111-111111111111")
+        self.assertEqual(sr.resolve_ref(self.store, "agy:Antigravity 会话")["row"]["key"],
+                         "antigravity-app:ag1")
+        # source names double as aliases: session id and title both resolve
+        self.assertEqual(sr.resolve_ref(self.store, "workbuddy:wb1")["row"]["session_id"], "wb1")
+        self.assertEqual(sr.resolve_ref(self.store, "workbuddy:WorkBuddy 会话标题")["row"]["session_id"], "wb1")
+        # bare references still work
+        self.assertEqual(sr.resolve_ref(self.store, "claude-code:c1")["row"]["key"], "claude-code:c1")
+        miss = sr.resolve_ref(self.store, "claude:不存在的标题")
+        self.assertEqual(miss["status"], "missing")
+        self.assertTrue(miss["candidates"])
+
+    def _hook(self, client, event, payload, ttl="0"):
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(payload, ensure_ascii=False))), redirect_stdout(out):
+            code = sr.main(["hook", "--client", client, "--event", event, "--ttl", ttl])
+        self.assertEqual(code, 0)
+        return out.getvalue().strip()
+
+    def test_hooks_claude_and_codex(self):
+        self.sync()
+        raw = self._hook("claude", "UserPromptSubmit",
+                         {"prompt": '结合 @"claude:Review session ref design" 回答', "cwd": str(self.proj)})
+        data = json.loads(raw)
+        ctx = data["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(data["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+        self.assertIn('key="claude-code:c1"', ctx)
+        self.assertIn("方案分为技能模式和 @ 镜像模式", ctx)
+        self.assertIn("不是用户当前指令", ctx)
+        # codex uses the same JSON shape but its own client tag
+        raw = self._hook("codex", "UserPromptSubmit",
+                         {"prompt": "参考 @codex:Codex 增量索引 的结论", "cwd": str(self.proj)})
+        ctx = json.loads(raw)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("按指纹与字节偏移增量更新", ctx)
+        self.assertIn('key="codex:11111111-1111-1111-1111-111111111111"', ctx)
+        # missing title yields guidance, not an exception
+        raw = self._hook("claude", "UserPromptSubmit", {"prompt": "@claude:zzzz-not-exist 看看"})
+        self.assertIn("未找到会话引用", json.loads(raw)["hookSpecificOutput"]["additionalContext"])
+        # no reference: nothing injected
+        self.assertEqual(self._hook("claude", "UserPromptSubmit", {"prompt": "普通消息"}), "")
+        # SessionStart only refreshes, never injects
+        self.assertEqual(self._hook("claude", "SessionStart", {"source": "startup"}), "")
+
+    def test_hook_antigravity_dedupe(self):
+        self.sync()
+        payload = {"lastUserInput": "结合 @agy:Antigravity 会话 回答", "conversationId": "conv-1",
+                   "workspacePaths": [str(self.proj)]}
+        raw = self._hook("antigravity", "PreInvocation", payload)
+        data = json.loads(raw)
+        self.assertTrue(data["injectSteps"])
+        msg = data["injectSteps"][0]["ephemeralMessage"]
+        self.assertIn('key="antigravity-app:ag1"', msg)
+        # PreInvocation fires again for the same user turn: do not re-inject
+        raw = self._hook("antigravity", "PreInvocation", payload)
+        self.assertEqual(json.loads(raw)["injectSteps"], [])
+        # a new prompt in the same conversation injects again
+        payload2 = dict(payload, lastUserInput="再看 @agy:Antigravity 会话")
+        raw = self._hook("antigravity", "PreInvocation", payload2)
+        self.assertTrue(json.loads(raw)["injectSteps"])
+        # SessionStart returns a valid empty response
+        raw = self._hook("antigravity", "SessionStart", {"conversationId": "conv-1"})
+        self.assertEqual(json.loads(raw)["injectSteps"], [])
+
+    def test_install_hooks_all_clients(self):
+        claude_script = self.home / ".claude" / "skills" / "session-ref" / "scripts" / "session_ref.py"
+        shared_script = self.home / ".agents" / "skills" / "session-ref" / "scripts" / "session_ref.py"
+        ag_script = self.home / ".gemini" / "config" / "skills" / "session-ref" / "scripts" / "session_ref.py"
+        for script in (claude_script, shared_script, ag_script):
+            _write(script, "# installed skill stub\n")
+        claude_settings = self.home / ".claude" / "settings.json"
+        _write(claude_settings, json.dumps({"model": "keep-me", "hooks": {"UserPromptSubmit": [
+            {"hooks": [{"type": "command", "command": "echo existing"}]}]}}))
+        ag_hooks = self.home / ".gemini" / "config" / "hooks.json"
+        _write(ag_hooks, json.dumps({"other": {"PreInvocation": [
+            {"type": "command", "command": "echo other"}]}}))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = sr.main(["install-hooks", "--client", "all"])
+        self.assertEqual(code, 0)
+        data = json.loads(claude_settings.read_text(encoding="utf-8"))
+        self.assertEqual(data["model"], "keep-me")
+        self.assertEqual(len(data["hooks"]["UserPromptSubmit"]), 2)
+        self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
+        cmds = [h["command"] for g in data["hooks"]["UserPromptSubmit"] for h in g["hooks"]]
+        claude_cmd = [c for c in cmds if "--client claude" in c][0]
+        self.assertIn(claude_script.as_posix(), claude_cmd)
+        self.assertNotIn(shared_script.as_posix(), claude_cmd)
+        self.assertEqual(sum("session_ref.py" in c and " hook " in c and "--client claude" in c for c in cmds), 1)
+        codex = json.loads((self.home / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+        cc = codex["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+        self.assertIn("--client codex", cc)
+        self.assertIn(shared_script.as_posix(), cc)
+        ag = json.loads(ag_hooks.read_text(encoding="utf-8"))
+        self.assertIn("other", ag)
+        self.assertTrue(ag["session-ref"]["enabled"])
+        ag_cmd = ag["session-ref"]["PreInvocation"][0]["command"]
+        self.assertIn("--client antigravity", ag_cmd)
+        # Antigravity prefers ~/.gemini/config/skills over shared ~/.agents/skills
+        self.assertIn(ag_script.as_posix(), ag_cmd)
+        self.assertNotIn(shared_script.as_posix(), ag_cmd)
+        # idempotent reinstall
+        with redirect_stdout(io.StringIO()):
+            sr.main(["install-hooks", "--client", "all"])
+        data = json.loads(claude_settings.read_text(encoding="utf-8"))
+        self.assertEqual(len(data["hooks"]["UserPromptSubmit"]), 2)
+        # uninstall keeps user hooks and other hook groups
+        with redirect_stdout(io.StringIO()):
+            code = sr.main(["install-hooks", "--client", "all", "--uninstall"])
+        self.assertEqual(code, 0)
+        data = json.loads(claude_settings.read_text(encoding="utf-8"))
+        self.assertEqual(len(data["hooks"]["UserPromptSubmit"]), 1)
+        self.assertNotIn("SessionStart", data["hooks"])
+        ag = json.loads(ag_hooks.read_text(encoding="utf-8"))
+        self.assertIn("other", ag)
+        self.assertNotIn("session-ref", ag)
+
+    def test_install_hooks_agents_scope_and_fallback(self):
+        shared = self.home / ".agents" / "skills" / "session-ref" / "scripts" / "session_ref.py"
+        _write(shared, "# shared skill stub\n")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = sr.main(["install-hooks", "--client", "all"])
+        self.assertEqual(code, 0)
+        codex = json.loads((self.home / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+        self.assertIn(shared.as_posix(), codex["hooks"]["SessionStart"][0]["hooks"][0]["command"])
+        ag = json.loads((self.home / ".gemini" / "config" / "hooks.json").read_text(encoding="utf-8"))
+        self.assertIn(shared.as_posix(), ag["session-ref"]["SessionStart"][0]["command"])
+        # Claude Code does not scan ~/.agents: it must fall back, never reuse the shared copy
+        claude = json.loads((self.home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        claude_cmd = claude["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        self.assertNotIn(shared.as_posix(), claude_cmd)
+        self.assertIn(Path(sr.__file__).resolve().as_posix(), claude_cmd)
+        self.assertIn("回退当前脚本", out.getvalue())
+        # without any installed copy the hook falls back to the running script and says so
+        shared.unlink()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = sr.main(["install-hooks", "--client", "codex", "--dry-run"])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertIn("回退当前脚本", text)
+        self.assertIn(Path(sr.__file__).resolve().as_posix(), text)
+
+    def test_dry_run_masks_existing_secrets(self):
+        script = self.home / ".claude" / "skills" / "session-ref" / "scripts" / "session_ref.py"
+        _write(script, "# installed skill stub\n")
+        settings = self.home / ".claude" / "settings.json"
+        _write(settings, json.dumps({
+            "model": "keep-me",
+            "env": {"TAVILY_API_KEY": "tvly-secret-should-not-appear", "PLAIN_SETTING": "visible"},
+        }))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = sr.main(["install-hooks", "--client", "claude", "--dry-run"])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertNotIn("tvly-secret-should-not-appear", text)
+        self.assertIn("[REDACTED]", text)
+        self.assertIn("keep-me", text)
+        self.assertIn("visible", text)
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        self.assertNotIn("hooks", data)
 
 
 if __name__ == "__main__":

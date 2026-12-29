@@ -3,21 +3,22 @@
 ## 架构
 
 ```text
-输入：技能指令 / @.chatref 镜像
-        │
-        ▼
-session_ref.py（CLI）
-  ├─ Store：~/.session-ref/index.db（元数据 + 截断片段 + 墓碑）
-  ├─ Mirrors：<workspace>/.chatref/*.md（仅指针与定位摘要）
-  └─ session_ref_adapters.py
-       ├─ 文件型适配器：Claude Code、Codex、Qoder、WorkBuddy、Kiro、Trae(memory)、Cursor
-       └─ SQLite 适配器：Antigravity、Grok、ZCode、Trae CLI（WAL 快照只读）
+输入：/session-ref 技能入口       消息内 @agent:标题（Hook 入口）
+        │                                  │
+        ▼                                  ▼
+session_ref.py（CLI）  ◄──── session_ref_hook.py（三端 Hook 方言适配）
+  ├─ 标题索引：~/.session-ref/index.db（元数据 + 截断片段 + 墓碑）
+  ├─ 引用解析：agent:标题 → key（exact → 子串 → 候选建议）
+  ├─ 回源实时读取：适配器 load()
+  └─ session_ref_adapters.py（11 类本地来源，只读）
 ```
 
-两条入口共享同一索引与取数逻辑：
+两条入口共享同一索引与回源逻辑，输出格式统一为 `agent:标题`（如 `claude:hello`）。
 
-- **技能模式**：`search` → 宿主选择器 → `get` 回源。
-- **`@` 模式**：输入框选中 `.chatref/*.md` → 解析 front matter `key` → `get` 回源。镜像不保存完整正文，因此不存在“镜像过期导致回答过期”的路径。
+- **技能入口**：`search`（默认标题）→ 宿主选择器 → `get <agent:标题>` 回源。
+- **Hook 入口**：客户端在 SessionStart / 用户提交 / 模型调用前调用 `session_ref.py hook`，脚本解析 `@agent:标题`，回源读取后以客户端原生方式注入上下文。
+
+不再生成 `.chatref` 镜像文件：镜像需要额外同步、会污染工作区、隐藏目录未必进入原生 `@` 补全；Hook 解析 `@claude:hello` 没有这些负担。
 
 ## 索引数据库
 
@@ -27,12 +28,29 @@ session_ref.py（CLI）
 
 | 表 | 关键列 | 说明 |
 |---|---|---|
-| `sessions` | `key`（`source:session_id`）、`source`、`session_id`、`title`、`project_key`、`project_path`、`created_at`、`updated_at`、`message_count`、`archived`、`kind`、`fingerprint`、`source_path`、`summary`、`meta_json` | 每会话一行；`kind` 为 `chat` / `subagent` / `digest` |
-| `messages` | `session_key`、`idx`、`role`、`text`、`ts` | 用于搜索与摘要片段；`text` 最多 4000 字符并已脱敏 |
+| `sessions` | `key`（`source:session_id`）、`source`、`session_id`、`title`、`project_key`、`project_path`、`created_at`、`updated_at`、`message_count`、`archived`、`kind`、`fingerprint`、`source_path`、`summary`、`meta_json` | 每会话一行；`kind` 为 `chat` / `subagent` / `digest`；无显式标题的会话用首条用户消息生成标题 |
+| `messages` | `session_key`、`idx`、`role`、`text`、`ts` | `--deep` 搜索与实时回退用；`text` 最多 4000 字符并已脱敏 |
 | `tombstones` | `key`、`source`、`session_id`、`title`、`deleted_at`、`reason` | 源端删除/回源发现消失后的无正文墓碑 |
-| `meta` | `k`、`v` | `schema_version`、`last_sync` 等 |
+| `meta` | `k`、`v` | `schema_version`、`last_sync`；`schema_version` 升级时自动清空派生索引并在下次同步重建 |
 
-排序：标题命中权重 6、摘要命中 2、消息命中每条 1（封顶 3）；子代理与归档轻微降权；同分按 `updated_at` 倒序。
+默认搜索只匹配标题（命中权重 6），`--deep` 追加摘要（2）与消息（每条 1，封顶 3）；子代理与归档轻微降权；同分按 `updated_at` 倒序。
+
+## 引用解析
+
+`agent:标题` 的 `agent` 映射：
+
+| 别名 | 来源 |
+|---|---|
+| `claude` | `claude-code` |
+| `codex` | `codex` |
+| `agy` / `antigravity` | `antigravity-app` + `antigravity-cli` |
+| `qoder` / `workbuddy` / `kiro` / `grok` / `zcode` / `trae` / `cursor` | 同名来源 |
+
+- 来源名本身也可作为前缀：`codex:<session_id>` 先按精确 key 查，未命中再按标题子串查。
+- 标题匹配顺序：忽略大小写精确匹配 → 子串匹配（含 `session_id` 前缀）→ 取最近更新；同名多条时在结果中标注数量与所用 key。
+- 未命中时检查墓碑（返回“已删除”），否则返回同来源最近或关键词相近的候选建议。
+- 完整 key（`claude-code:<session_id>`）永远按精确 key 解析，用于同名场景。
+- `@` 文本抽取正则支持 `@alias:title` 与带引号 `@"alias:title with spaces"`；只接受已知别名，最多 3 个引用/条消息。
 
 ## 同步算法（`sync`）
 
@@ -42,24 +60,38 @@ session_ref.py（CLI）
    - 指纹相同：只 `touch(last_seen, source_path)`，不读正文。
    - 指纹变化或新会话：解析正文并 `upsert`（覆盖该会话的全部消息）。
 4. 若该来源扫描成功，则对“本次未见到的既有 key”执行删除：清理 `messages`/`sessions`，写入 `tombstones`。
-5. 更新时间戳；默认对当前工作区执行 `mirror`（可用 `--no-mirror` 关闭）。
+5. 更新时间戳 `last_sync`。
 
 删除判定只在来源可用且扫描未抛异常时执行，避免磁盘暂时不可用导致索引被清空。
 
 ## 实时性语义
 
-- `get` 不依赖索引正文：按 `key`/会话 ID/镜像路径定位，调用适配器 `load()` 直接读源；解析成功即覆盖索引并标记 `index_updated`。
-- `get` 发现源端无此会话：判定删除，写入墓碑，删除当前工作区对应镜像文件，返回退出码 2。
-- 自动增量同步的节流窗口为 300 秒（`search`/`projects`/`timeline`/`mirror`），可用 `--no-sync` 跳过。
+- `get` 与 Hook 都调用 `load_live_session()`：按 key 找到来源适配器 `load()` 直接读源；解析成功即覆盖索引并标记 `index_updated`。
+- 源端已无此会话：判定删除，写入墓碑，返回退出码 2（Hook 注入“已删除，不可用”）。
+- 自动增量同步节流：CLI 查询类命令 300 秒；Hook 的 `SessionStart` 300 秒、`UserPromptSubmit`/`PreInvocation` 默认 60 秒（`--ttl`）。
+- Hook 仅在消息中出现 `@agent:标题` 时才触发刷新与注入；解析未命中时会额外强制同步一次再重试（覆盖刚新建的会话）。
 - `sync --full` 忽略指纹缓存重建全部内容，用于升级后或怀疑索引损坏时。
 
-## 镜像格式（`.chatref/*.md`）
+## Hook 三端差异
 
-- 文件名：`<YYYY-MM-DD>-<source>-<slug>-<sha1(key)前6位>.md`；日期取更新时间，标题变化不重命名。
-- 头部 front matter 固定包含：`session_ref: 1`、`key`、`source`、`session_id`、`title`、`project`、`updated_at`、`indexed_at`、`fingerprint`。
-- 正文只含标题、回源提示、来源/项目/更新时间与定位摘要，不含完整对话。
-- 清理规则：只删除带 `session_ref: 1` 标记且不在期望集合内的 `*.md`；用户自建文件不受影响。
-- 范围：默认仅当前工作区 `project_key` 匹配的会话；`--all-projects` 才包含全部项目。归档与子代理默认排除。
+解析、标题匹配、回源读取、脱敏与上下文渲染共用 `session_ref_hook.py`；各端只差配置位置、事件名与输出 JSON：
+
+| 项目 | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| 配置位置 | `~/.claude/settings.json` 的 `hooks` | `~/.codex/hooks.json`（或 `config.toml` 的 `[hooks]`） | `~/.gemini/config/hooks.json`（或工作区 `.agents/hooks.json`） |
+| 结构 | 事件 → matcher 组 → `hooks[]` | 同 Claude Code | 命名钩子组 → 事件 → 扁平 handler 数组（工具事件才分组） |
+| 注册事件 | `SessionStart`、`UserPromptSubmit` | `SessionStart`、`UserPromptSubmit` | `SessionStart`、`PreInvocation` |
+| 输入提示词字段 | `prompt` | `prompt` | `lastUserInput` |
+| 注入输出 | `hookSpecificOutput.additionalContext` | 同 Claude Code | `injectSteps[].ephemeralMessage` |
+| 生效前提 | 配置自动生效 | 需 `/hooks` 审核并信任（按命令哈希记录） | 插件/全局配置加载即可用 |
+| 去重 | 每次提交只触发一次 | 每次提交只触发一次 | `PreInvocation` 每次模型调用都触发，用 `hook_state.json` 按 `conversationId + 提示哈希` 去重 |
+
+Command 由 `install-hooks` 按客户端解析脚本路径后写成绝对路径：优先使用该客户端 skills 目录中的已安装副本（Claude 仅 `~/.claude/skills/session-ref`，不扫描 `.agents`；Codex `~/.agents/skills/session-ref`；Antigravity 优先 `~/.gemini/config/skills/session-ref`，其次 `~/.agents/skills/session-ref`），未找到已安装副本时回退到当前运行的脚本并打印警告。通过软链安装时保留软链入口路径，不解析为仓库真实路径；移动仓库或更换 Python 后才需重跑安装。`--dry-run` 仅打印预览，已有配置中的 token/key/secret 字段会打码。安装只合并/移除本技能的 handler，保留用户已有 Hook；配置文件不是合法 JSON 时拒绝写入并报错。
+
+## 旧版 `.chatref` 镜像清理
+
+- 旧版通过 `mirror` 生成 `.chatref/*.md`（带 `session_ref: 1` front matter）。该模式已停止，`clean --mirror` 只删除带标记的文件，用户自建文件保留。
+- `get` 仍兼容传入旧镜像路径（读取 front matter 的 `key`）。
 
 ## 项目识别
 
@@ -72,12 +104,13 @@ session_ref.py（CLI）
 - Trae IDE 加密库不解析，memory 摘要是 `kind=digest`，不是原始逐字对话。
 - 会话格式属于客户端内部实现，客户端升级可能改变字段；适配器对单行/单表容错，但需以 `status` 的 warning 与 `tests/test_session_ref.py` 回归为准。
 - 跨平台复制到其他系统后，旧索引中的绝对路径可能失效；换机建议 `clean --index` 后 `sync --full`。
+- 标题包含空格时需用引号形式 `@"agent:title"`；未加引号时只取第一个词，可能命中多条或最近一条。
 
 ## 扩展新来源
 
 1. 在 `session_ref_adapters.py` 新增 `Adapter` 子类，实现 `probe()`、`iter_sessions(known)`、`load(session_id, stored)`。
 2. 指纹必须仅由廉价元数据计算；未变化时返回 `self._minimal(...)`，变化时返回 `self._result(...)`。
-3. 在 `SOURCE_LABELS` 登记标签，并在 `build_adapters` 的类列表中加入。
+3. 在 `SOURCE_LABELS` 与 `AGENT_ALIASES`/`SOURCE_ALIASES` 登记别名，并在 `build_adapters` 的类列表中加入。
 4. 在 `references/sources.md` 补充路径与限制，在 `tests/test_session_ref.py` 增加 fixture 测试。
 5. 读取 SQLite 时统一使用 `_SqliteSnapshot`，不要直接打开源库。
 
@@ -89,4 +122,4 @@ session_ref.py（CLI）
 python3 -B -m unittest tests.test_session_ref -v
 ```
 
-覆盖：11 类来源解析、中文搜索与过滤、实时回源刷新、源端删除与墓碑、镜像生成/清理/归档、未变更增量统计、路径与脱敏工具、ZCode 指纹稳定性。
+覆盖：11 类来源解析、标题搜索与 `--deep` 过滤、`agent:标题` 解析与候选建议、实时回源刷新、源端删除与墓碑、旧版 `.chatref` 清理与归档、未变更增量统计、Claude/Codex/Antigravity Hook 注入与去重、三端 Hook 安装幂等与卸载、路径与脱敏工具、ZCode 指纹稳定性。

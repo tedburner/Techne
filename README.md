@@ -15,7 +15,7 @@ Techne（古希腊语 τέχνη，技艺）——个人 Agent 工具仓库，�
 | <img src="docs/logo/minesweeper.png" width="28" height="28" align="center" alt=""> Minesweeper 项目扫雷器 | `/minesweeper` | 只读评估交付风险，支持快速、全量、差异、专项审查和历史复核，按证据分级并给出整改建议 |
 | <img src="docs/logo/janitor.png" width="28" height="28" align="center" alt=""> Janitor 项目清道夫 | `/janitor` | 开发与交接收尾，清理代码残留与局部技术债，同步文档和项目规则，支持跨目录盘点、记忆整理、只读审计与授权清场 |
 | <img src="docs/logo/maestro.png" width="28" height="28" align="center" alt=""> Maestro 指挥家 | `/maestro` | 跨平台编排多模型 CLI 协作与编码派活，内置 5 大原生后端与 ACP 协议，支持场景会诊、Lanes 路由与主控验收 |
-| <img src="docs/logo/session-ref.png" width="28" height="28" align="center" alt=""> Session Ref 会话引用 | `/session-ref` | 跨客户端搜索并引用本地历史会话，支持技能模式与 `.chatref` 镜像 `@` 引用，回源实时校验、只读脱敏 |
+| <img src="docs/logo/session-ref.png" width="28" height="28" align="center" alt=""> Session Ref 会话引用 | `/session-ref` | 跨客户端按标题搜索并引用本地历史会话，以 `agent:标题`（如 `claude:hello`）展示；支持技能入口与 Claude Code / Codex / Antigravity Hook 自动解析 `@agent:标题`，回源实时校验、只读脱敏 |
 
 ---
 
@@ -25,7 +25,7 @@ Techne（古希腊语 τέχνη，技艺）——个人 Agent 工具仓库，�
 
 将下面这段提示词直接发给 Claude Code、Codex、Antigravity 或其他可执行本地命令的 Agent（可按需把「全部技能」改为单个技能名，如 `article-translate`）：
 
-> 请帮我安装 `https://github.com/tedburner/techne` 中的全部技能（或仅安装 `skills/<技能名>`）。先克隆或拉取仓库，识别我当前客户端对应的 skills 目录，通过复制或软链安装到该目录。保留我已有的其他技能，遇到同名冲突先向我确认再覆盖；若安装 `s3-upload` 请提示我按需安装 `requirements.txt`。安装完成后核对文件并告诉我安装路径与结果。
+> 请帮我安装 `https://github.com/tedburner/techne` 中的全部技能（或仅安装 `skills/<技能名>`）。先克隆或拉取仓库，按当前客户端对应的 skills 目录安装：Claude Code 用 `~/.claude/skills/`，Codex 用 `~/.agents/skills/`，Antigravity 用 `~/.gemini/config/skills/`（优先）或 `~/.agents/skills/`，通过复制或软链放入。保留我已有的其他技能，遇到同名冲突先向我确认再覆盖；若安装 `s3-upload` 请提示我按需安装 `requirements.txt`；若安装 `session-ref`，请先运行 `install-hooks --client all --dry-run` 给我确认后再安装 Hook。安装完成后核对文件并告诉我安装路径与结果。
 
 ### 方式二：作为 Plugin 安装（Claude Code / Antigravity / Codex）
 
@@ -43,12 +43,35 @@ Techne（古希腊语 τέχνη，技艺）——个人 Agent 工具仓库，�
 git clone https://github.com/tedburner/techne.git
 ```
 
-| 客户端 | 常见用户级 Skills 目录 |
-|--------|------------------------|
-| Claude Code | `~/.claude/skills/` |
-| Codex | `~/.codex/skills/` |
-| Antigravity | `~/.gemini/config/skills/`（或 `~/.gemini/antigravity/skills/`） |
-| 通用跨客户端 | `~/.agents/skills/` |
+| 客户端 | 常见 Skills 目录 |
+|--------|-------------------|
+| Claude Code | `~/.claude/skills/`（不扫描 `.agents/`） |
+| Codex | `~/.agents/skills/`，项目级 `.agents/skills/`（`~/.codex/` 主要用于配置与子智能体） |
+| Antigravity | `~/.gemini/config/skills/`（优先）或 `~/.agents/skills/`，项目级 `.agents/skills/` |
+
+Claude Code 必须使用 `.claude/skills/`；Codex 与 Antigravity 共用 `~/.agents/skills/`，同名时 Antigravity 优先 `~/.gemini/config/skills/`。
+
+### 可选：安装 Session Ref Hook（`@agent:标题` 自动引用）
+
+`session-ref` 的 Hook 不会随技能复制自动写入客户端配置，安装好技能后需执行一次安装命令。脚本会按客户端解析各自的已安装副本路径，找不到才回退当前运行脚本并警告：
+
+| 客户端 | 需安装到 | Hook 写入位置 |
+|--------|----------|---------------|
+| Claude Code | `~/.claude/skills/session-ref/` | `~/.claude/settings.json` |
+| Codex | `~/.agents/skills/session-ref/` | `~/.codex/hooks.json` |
+| Antigravity | `~/.gemini/config/skills/session-ref/`（优先）或 `~/.agents/skills/session-ref/` | `~/.gemini/config/hooks.json` |
+
+```bash
+# 任选一个已安装副本运行；按环境把 python 换成 python3 或 py -3
+python -B ~/.claude/skills/session-ref/scripts/session_ref.py install-hooks --client all --dry-run
+python -B ~/.claude/skills/session-ref/scripts/session_ref.py install-hooks --client all
+# 卸载只移除 session-ref 自己的 Hook 条目
+python -B ~/.claude/skills/session-ref/scripts/session_ref.py install-hooks --client all --uninstall
+```
+
+- 安装幂等，保留已有 Hook 与其他配置；配置文件不是合法 JSON 时拒绝写入；`--dry-run` 会打码已有配置中的密钥。
+- Codex 首次使用需在 `/hooks` 中审核并信任；Antigravity 默认写全局 Hook，如只需单工作区生效，可把同名配置放入 `<workspace>/.agents/hooks.json`。
+- 移动仓库、更换 Python 或升级客户端后，重新执行一次安装命令即可。
 
 ### 可选：安装跨技能 Rules
 
