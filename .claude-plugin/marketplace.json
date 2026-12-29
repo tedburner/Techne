@@ -100,7 +100,7 @@
     },
     {
       "name": "my-skills-session-ref",
-      "description": "跨客户端检索并引用本地历史会话（Antigravity、Claude Code、Codex、Qoder、WorkBuddy、Kiro、Grok、ZCode、Trae、Cursor）。默认按标题索引搜索，以 `agent:标题`（如 `claude:hello`）展示与引用；支持 `/session-ref` 技能入口和 Hook 解析 `@agent:标题` 引用，读取时回源实时校验，只读、不联网、源删即删。",
+      "description": "跨客户端检索并引用本地历史会话（Antigravity、Claude Code、Codex、Qoder、WorkBuddy、Kiro、Grok、ZCode、OpenCode、DeepSeek Harness、Trae、Cursor）。默认按标题索引搜索，以 `agent:标题`（如 `claude:hello`）展示与引用；支持 `/session-ref` 技能入口和 Hook 解析 `@agent:标题` 引用，读取时回源实时校验，只读、不联网、源删即删。",
       "version": "1.1.0",
       "category": "development",
       "source": "./skills/session-ref",

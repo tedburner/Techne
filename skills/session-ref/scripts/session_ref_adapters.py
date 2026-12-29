@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import io
 import json
 import os
 import posixpath
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import urllib.parse
@@ -37,6 +39,8 @@ SOURCE_LABELS = {
     "zcode": "ZCode",
     "trae": "Trae",
     "cursor": "Cursor",
+    "opencode": "OpenCode",
+    "deepseek-harness": "DeepSeek Harness",
 }
 
 # ---------------------------------------------------------------------------
@@ -206,6 +210,94 @@ def blocks_text(content) -> str:
                     continue
         return "\n".join(p for p in parts if p)
     return ""
+
+
+def _content_texts(content) -> List[str]:
+    """Collect non-empty text blocks from a message content value."""
+    if isinstance(content, str):
+        return [content] if content.strip() else []
+    if isinstance(content, dict):
+        if content.get("type") in ("text", "input_text", "output_text", None) and isinstance(content.get("text"), str):
+            return [content["text"]] if content["text"].strip() else []
+        if isinstance(content.get("content"), (str, list)):
+            return _content_texts(content.get("content"))
+        return []
+    if isinstance(content, list):
+        out: List[str] = []
+        for b in content:
+            if isinstance(b, str) and b.strip():
+                out.append(b)
+            elif isinstance(b, dict) and b.get("type") in ("text", "input_text", "output_text", None):
+                t = b.get("text")
+                if isinstance(t, str) and t.strip():
+                    out.append(t)
+        return out
+    return []
+
+
+def _zstd_backend() -> Optional[str]:
+    """Return the available zstd decoder: stdlib (3.14+), zstandard, cli, or None."""
+    try:
+        from compression import zstd as _stdlib_zstd  # type: ignore  # noqa: F401
+        return "stdlib"
+    except Exception:
+        pass
+    try:
+        import zstandard as _zstandard  # type: ignore  # noqa: F401
+        if hasattr(_zstandard, "ZstdDecompressor"):
+            return "zstandard"
+    except Exception:
+        pass
+    if shutil.which("zstd"):
+        return "cli"
+    return None
+
+
+def _read_maybe_zstd(path: Path) -> str:
+    """Read a plain or .zstd-compressed JSONL file without touching the source."""
+    if path.suffix.lower() != ".zstd":
+        return path.read_text(encoding="utf-8", errors="replace")
+    backend = _zstd_backend()
+    if backend == "stdlib":
+        from compression import zstd  # type: ignore
+        data = zstd.decompress(path.read_bytes())
+        return data.decode("utf-8", "replace")
+    if backend == "zstandard":
+        import zstandard  # type: ignore
+        try:
+            with open(path, "rb") as fh:
+                reader = zstandard.ZstdDecompressor().stream_reader(fh)
+                try:
+                    data = reader.read()
+                finally:
+                    reader.close()
+        except Exception as exc:
+            raise RuntimeError("zstd 解码失败: %s" % exc)
+        return data.decode("utf-8", "replace")
+    if backend == "cli":
+        kwargs = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+        try:
+            proc = subprocess.run(
+                ["zstd", "-dcq", str(path)],
+                capture_output=True, timeout=30, **kwargs
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError("zstd 解码失败: %s" % exc)
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", "replace").strip()[:200]
+            raise RuntimeError("zstd 解码失败: %s" % err)
+        return proc.stdout.decode("utf-8", "replace")
+    raise RuntimeError("缺少 zstd 解码器（需要 Python 3.14+、zstandard 或 zstd 命令）")
+
+
+def _dsh_injected_user_text(text: str) -> bool:
+    head = (text or "").strip()[:400]
+    return (
+        head.startswith("Current runtime context.")
+        or "This snapshot supersedes earlier runtime-context snapshots." in head
+    )
 
 
 _WRAPPER_TAGS = (
@@ -1219,6 +1311,334 @@ class ZCodeAdapter(Adapter):
 
 
 # ---------------------------------------------------------------------------
+# OpenCode (SQLite: session_v2/message/part, legacy session/message/part)
+# ---------------------------------------------------------------------------
+
+class OpenCodeAdapter(Adapter):
+    source = "opencode"
+    label = SOURCE_LABELS["opencode"]
+
+    def __init__(self, home: Optional[Path] = None):
+        super().__init__(home)
+        env_home = os.environ.get("OPENCODE_HOME")
+        if env_home:
+            self.base = Path(env_home).expanduser()
+        else:
+            xdg = os.environ.get("XDG_DATA_HOME")
+            self.base = (Path(xdg).expanduser() if xdg else self.home / ".local" / "share") / "opencode"
+        self.db_path = self.base / "opencode.db"
+
+    def probe(self) -> dict:
+        return {
+            "source": self.source, "label": self.label,
+            "available": self.db_path.exists(),
+            "paths": [str(self.db_path)] if self.db_path.exists() else [],
+            "files": 1 if self.db_path.exists() else 0, "warnings": [], "notes": "",
+        }
+
+    @staticmethod
+    def _tables(con: sqlite3.Connection) -> set:
+        return {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
+
+    @staticmethod
+    def _columns(con: sqlite3.Connection, table: str) -> set:
+        return {r[1] for r in con.execute("pragma table_info(%s)" % table)}
+
+    def _session_items(self, con: sqlite3.Connection) -> List[dict]:
+        tables = self._tables(con)
+        items: List[dict] = []
+        seen_ids = set()
+        if "session_v2" in tables and "session_message" in tables:
+            cols = self._columns(con, "session_v2")
+            arch = "s.time_archived" if "time_archived" in cols else "NULL"
+            sql = """
+                select s.id, s.project_id, s.parent_id, s.directory, s.title,
+                       s.time_created, s.time_updated, %s as time_archived,
+                       (select count(*) from session_message m
+                         where m.session_id = s.id and m.type in ('user', 'assistant')) as msg_count,
+                       (select max(m.time_updated) from session_message m where m.session_id = s.id) as max_msg
+                from session_v2 s
+            """ % arch
+            for r in con.execute(sql):
+                d = dict(r)
+                d.setdefault("time_deleted", None)
+                d.setdefault("task_type", None)
+                fp = "v2:%s:%s:%s" % (d["time_updated"], d["msg_count"], d["max_msg"] or 0)
+                items.append({"schema": "v2", "row": d, "fp": fp, "parts": "session_part" in tables})
+                seen_ids.add(d["id"])
+        if "session" in tables and "message" in tables and "part" in tables:
+            cols = self._columns(con, "session")
+            deleted = "s.time_deleted" if "time_deleted" in cols else "NULL"
+            task = "s.task_type" if "task_type" in cols else "NULL"
+            arch = "s.time_archived" if "time_archived" in cols else "NULL"
+            sql = """
+                select s.id, s.project_id, s.parent_id, s.directory, s.title,
+                       s.time_created, s.time_updated, %s as time_archived,
+                       %s as time_deleted, %s as task_type,
+                       (select count(*) from message m where m.session_id = s.id) as msg_count,
+                       (select max(m.time_updated) from message m where m.session_id = s.id) as max_msg
+                from session s
+            """ % (arch, deleted, task)
+            for r in con.execute(sql):
+                d = dict(r)
+                if d["id"] in seen_ids or d.get("time_deleted"):
+                    continue
+                fp = "v1:%s:%s:%s" % (d["time_updated"], d["msg_count"], d["max_msg"] or 0)
+                items.append({"schema": "v1", "row": d, "fp": fp})
+        return items
+
+    def _parse_v2_messages(self, con: sqlite3.Connection, sid: str, has_parts: bool) -> List[dict]:
+        rows = con.execute(
+            """
+            select id, type, time_created, data
+            from session_message
+            where session_id = ? and type in ('user', 'assistant')
+            order by seq, time_created
+            """,
+            (sid,),
+        ).fetchall()
+        part_texts: Dict[str, List[str]] = {}
+        if has_parts:
+            for pr in con.execute(
+                "select message_id, data from session_part where session_id = ? and type = 'text' order by message_id, ordinal",
+                (sid,),
+            ):
+                pd = _safe_json(pr["data"]) or {}
+                txt = pd.get("text")
+                if isinstance(txt, str) and txt.strip():
+                    part_texts.setdefault(pr["message_id"], []).append(txt)
+        msgs: List[dict] = []
+        for r in rows:
+            d = _safe_json(r["data"]) or {}
+            role = r["type"]
+            if role == "user":
+                raw = d.get("text")
+                text = raw if isinstance(raw, str) and raw.strip() else blocks_text(d.get("content"))
+                out = [text] if text.strip() else []
+            else:
+                chunks = list(_content_texts(d.get("content")))
+                chunks.extend(part_texts.get(r["id"], []))
+                seen = set()
+                out = []
+                for t in chunks:
+                    s = t.strip()
+                    if s and s not in seen:
+                        seen.add(s)
+                        out.append(t)
+            text = "\n".join(out).strip()
+            if text:
+                msgs.append({"role": role, "text": text, "ts": ms_from(r["time_created"])})
+        return msgs
+
+    def _parse_v1_messages(self, con: sqlite3.Connection, sid: str) -> List[dict]:
+        rows = con.execute(
+            """
+            select m.id, m.time_created, m.data as mdata, p.data as pdata
+            from message m left join part p on p.message_id = m.id
+            where m.session_id = ?
+            order by m.time_created, p.time_created
+            """,
+            (sid,),
+        ).fetchall()
+        grouped: List[List] = []
+        index: Dict[str, int] = {}
+        for r in rows:
+            md = _safe_json(r["mdata"]) or {}
+            role = md.get("role")
+            if role not in ("user", "assistant"):
+                continue
+            mid = r["id"]
+            if mid not in index:
+                index[mid] = len(grouped)
+                grouped.append([role, ms_from(r["time_created"]), []])
+            pd = _safe_json(r["pdata"]) if r["pdata"] else None
+            if pd and pd.get("type") == "text" and isinstance(pd.get("text"), str) and pd["text"].strip():
+                grouped[index[mid]][2].append(pd["text"])
+        msgs: List[dict] = []
+        for role, ts, parts in grouped:
+            text = "\n".join(parts).strip()
+            if text:
+                msgs.append({"role": role, "text": text, "ts": ts})
+        return msgs
+
+    def _parse_item(self, con: sqlite3.Connection, item: dict) -> dict:
+        row = item["row"]
+        if item["schema"] == "v2":
+            msgs = self._parse_v2_messages(con, row["id"], bool(item.get("parts")))
+        else:
+            msgs = self._parse_v1_messages(con, row["id"])
+        kind = "subagent" if (row.get("parent_id") or row.get("task_type") == "subagent_child") else "chat"
+        return self._result(
+            row["id"], item["fp"], msgs, title=row["title"] or None,
+            project_path=row["directory"] or "",
+            created_at=ms_from(row["time_created"]), updated_at=ms_from(row["time_updated"]),
+            archived=bool(row.get("time_archived")), kind=kind,
+            source_path=str(self.db_path),
+            meta={"project_id": row["project_id"], "parent_id": row["parent_id"], "schema": item["schema"]},
+        )
+
+    def iter_sessions(self, known: Dict[str, dict]) -> Iterator[dict]:
+        if not self.db_path.exists():
+            return
+        with _SqliteSnapshot(self.db_path) as con:
+            items = self._session_items(con)
+            for item in items:
+                sid = item["row"]["id"]
+                fp = item["fp"]
+                if self._known_fp(known, sid) == fp:
+                    yield self._minimal(sid, fp, str(self.db_path))
+                else:
+                    yield self._parse_item(con, item)
+
+    def load(self, session_id: str, stored: Optional[dict] = None) -> Optional[dict]:
+        if not self.db_path.exists():
+            return None
+        try:
+            with _SqliteSnapshot(self.db_path) as con:
+                for item in self._session_items(con):
+                    if item["row"]["id"] == session_id:
+                        return self._parse_item(con, item)
+        except Exception:
+            return None
+        return None
+
+
+# ---------------------------------------------------------------------------
+# DeepSeek Harness (event log JSONL, optionally zstd-compressed)
+# ---------------------------------------------------------------------------
+
+class DeepSeekHarnessAdapter(Adapter):
+    source = "deepseek-harness"
+    label = SOURCE_LABELS["deepseek-harness"]
+
+    def __init__(self, home: Optional[Path] = None):
+        super().__init__(home)
+        env_home = os.environ.get("DSH_HOME")
+        self.base = Path(env_home).expanduser() if env_home else self.home / ".dsh"
+        self.root = self.base / "sessions"
+
+    def _files(self) -> List[Path]:
+        if not self.root.is_dir():
+            return []
+        chosen: Dict[str, Tuple[Path, int]] = {}
+        for pat in ("**/session.v*.jsonl.zstd", "**/session.v*.jsonl"):
+            for p in self.root.glob(pat):
+                if not p.is_file():
+                    continue
+                try:
+                    mt = p.stat().st_mtime_ns
+                except OSError:
+                    continue
+                key = str(p.parent)
+                prev = chosen.get(key)
+                if prev is None or mt > prev[1]:
+                    chosen[key] = (p, mt)
+        return sorted((v[0] for v in chosen.values()), key=lambda x: str(x))
+
+    def probe(self) -> dict:
+        files = self._files()
+        warnings: List[str] = []
+        if any(p.suffix.lower() == ".zstd" for p in files) and _zstd_backend() is None:
+            warnings.append("缺少 zstd 解码器（需要 Python 3.14+、zstandard 或 zstd 命令），无法读取 DeepSeek Harness 会话")
+        return {
+            "source": self.source, "label": self.label,
+            "available": bool(files) or self.root.exists(),
+            "paths": [str(self.root)] if self.root.exists() else [],
+            "files": len(files), "warnings": warnings, "notes": "",
+        }
+
+    def _parse_file(self, path: Path) -> Optional[dict]:
+        fp = _stat_fp(path)
+        try:
+            raw = _read_maybe_zstd(path)
+        except OSError:
+            return None
+        header: dict = {}
+        title = ""
+        msgs: List[dict] = []
+        last_ts: Optional[int] = None
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            d = _safe_json(line)
+            if not d:
+                continue
+            typ = d.get("type")
+            ts = ms_from(d.get("time"))
+            if ts:
+                last_ts = ts if last_ts is None else max(last_ts, ts)
+            if typ == "session":
+                header = d
+            elif typ == "session/title":
+                data = d.get("data") if isinstance(d.get("data"), dict) else {}
+                t = data.get("title")
+                if isinstance(t, str) and t.strip():
+                    title = t.strip()
+            elif typ == "user/message":
+                data = d.get("data") if isinstance(d.get("data"), dict) else {}
+                content = data.get("content")
+                if content is None and isinstance(data.get("message"), dict):
+                    content = data["message"].get("content")
+                text = blocks_text(content)
+                cleaned = clean_user_text(text)
+                if not cleaned or is_injected_user_text(cleaned) or _dsh_injected_user_text(cleaned):
+                    continue
+                msgs.append({"role": "user", "text": cleaned, "ts": ts})
+            elif typ == "assistant/message":
+                data = d.get("data") if isinstance(d.get("data"), dict) else {}
+                msg = data.get("message") if isinstance(data.get("message"), dict) else data
+                text = blocks_text(msg.get("content"))
+                if text.strip():
+                    msgs.append({"role": "assistant", "text": text, "ts": ts})
+        sid = str(header.get("id") or "").strip() or path.parent.name or path.stem
+        cwd = str(header.get("cwd") or "")
+        created = ms_from(header.get("createdAt"))
+        origin = str(header.get("origin") or "")
+        parent = str(header.get("parentSession") or "")
+        depth = header.get("delegationDepth")
+        kind = "subagent" if (origin == "subagent" or parent or (isinstance(depth, int) and depth > 0)) else "chat"
+        updated = last_ts or (msgs[-1]["ts"] if msgs else None) or created
+        meta = {"parent_session": parent} if parent else {}
+        return self._result(
+            sid, fp, msgs, title=title or None, project_path=cwd,
+            created_at=created, updated_at=updated, kind=kind,
+            source_path=str(path), meta=meta,
+        )
+
+    def iter_sessions(self, known: Dict[str, dict]) -> Iterator[dict]:
+        for path in self._files():
+            sid = path.parent.name or path.stem
+            fp = _stat_fp(path)
+            if self._known_fp(known, sid) == fp:
+                yield self._minimal(sid, fp, str(path))
+                continue
+            rec = self._parse_file(path)
+            if rec:
+                yield rec
+
+    def load(self, session_id: str, stored: Optional[dict] = None) -> Optional[dict]:
+        files = self._files()
+        cand: Optional[Path] = None
+        if stored and stored.get("source_path"):
+            p = Path(stored["source_path"])
+            if p.exists():
+                cand = p
+        if cand is None:
+            for p in files:
+                if p.parent.name == session_id:
+                    cand = p
+                    break
+        if cand is None:
+            for p in files:
+                rec = self._parse_file(p)
+                if rec and rec["session_id"] == session_id:
+                    return rec
+            return None
+        return self._parse_file(cand)
+
+
+# ---------------------------------------------------------------------------
 # Trae (CLI threads + IDE memory digest)
 # ---------------------------------------------------------------------------
 
@@ -1822,7 +2242,7 @@ def build_adapters(home: Optional[Path] = None, only: Optional[Sequence[str]] = 
     classes = [
         AntigravityAppAdapter, AntigravityCliAdapter, ClaudeCodeAdapter, CodexAdapter,
         QoderAdapter, WorkBuddyAdapter, KiroAdapter, GrokAdapter, ZCodeAdapter,
-        TraeAdapter, CursorAdapter,
+        OpenCodeAdapter, DeepSeekHarnessAdapter, TraeAdapter, CursorAdapter,
     ]
     wanted = set(only) if only else None
     out: List[Adapter] = []

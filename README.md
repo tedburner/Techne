@@ -71,6 +71,7 @@ python -B ~/.claude/skills/session-ref/scripts/session_ref.py install-hooks --cl
 
 - 安装幂等，保留已有 Hook 与其他配置；配置文件不是合法 JSON 时拒绝写入；`--dry-run` 会打码已有配置中的密钥。
 - Codex 首次使用需在 `/hooks` 中审核并信任；Antigravity 默认写全局 Hook，如只需单工作区生效，可把同名配置放入 `<workspace>/.agents/hooks.json`。
+- 索引保存在 `~/.session-ref/index.db`（SQLite）：首次同步建立历史，之后只做增量；启动时若距上次全量超过 24 小时，会在后台异步重建，不阻塞客户端打开。
 - 移动仓库、更换 Python 或升级客户端后，重新执行一次安装命令即可。
 
 ### 可选：安装跨技能 Rules

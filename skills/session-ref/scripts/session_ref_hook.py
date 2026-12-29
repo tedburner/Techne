@@ -29,9 +29,9 @@ import session_ref_adapters as ad
 CLIENTS = ("claude", "codex", "antigravity")
 HOOK_GROUP_NAME = "session-ref"
 
-# @alias:title  or  @"alias:title with spaces"
+# @alias:title  or  @"alias:title with spaces"  or  @"Claude Code:title"
 _REF_RE = re.compile(
-    r'(?<![\w.+-])@(?:"([A-Za-z][\w-]*):([^"\n]{1,120})"|([A-Za-z][\w-]*):([^\s@，。；、,;)\]）】]+))'
+    r'(?<![\w.+-])@(?:"([^"\n:]{1,40}):([^"\n]{1,120})"|([A-Za-z][\w-]*):([^\s@，。；、,;)\]）】]+))'
 )
 _TRAILING = ".,;:!?\"'`)]）】"
 
@@ -96,8 +96,12 @@ def extract_refs(prompt: str, limit: int = 3) -> List[str]:
     for m in _REF_RE.finditer(prompt or ""):
         alias = (m.group(1) or m.group(3) or "").strip().lower()
         title = (m.group(2) or m.group(4) or "").strip()
-        if alias not in sr.AGENT_ALIASES:
+        keys = sr.source_keys_for(alias)
+        if not keys:
             continue
+        if len(keys) == 1:
+            canon = sr.agent_alias(keys[0])
+            alias = canon if sr.source_keys_for(canon) == keys else keys[0]
         while title and title[-1] in _TRAILING:
             title = title[:-1].rstrip()
         if not title:
@@ -118,20 +122,46 @@ def extract_refs(prompt: str, limit: int = 3) -> List[str]:
 # ---------------------------------------------------------------------------
 
 def _last_sync_age(store: "sr.Store") -> float:
-    last = store.get_meta("last_sync")
-    try:
-        return (ad.now_ms() - int(last)) / 1000.0 if last else 1e12
-    except ValueError:
-        return 1e12
+    return sr.sync_age_seconds(store)
+
+
+def _count_sessions(store: "sr.Store") -> int:
+    return store.con.execute("select count(*) from sessions").fetchone()[0]
 
 
 def _sync_if_stale(store: "sr.Store", ttl: int, force_if_empty: bool = True) -> bool:
-    count = store.con.execute("select count(*) from sessions").fetchone()[0]
+    count = _count_sessions(store)
     age = _last_sync_age(store)
-    if (force_if_empty and count == 0) or age > ttl:
+    if not ((force_if_empty and count == 0) or age > ttl):
+        return False
+    # Initial build may wait briefly for a concurrent sync; routine refreshes
+    # skip if another sync (e.g. background full rebuild) is running.
+    lock = sr.acquire_sync_lock(wait=5.0 if count == 0 else 0.0)
+    if lock is None:
+        return False
+    try:
+        count = _count_sessions(store)
+        age = _last_sync_age(store)
+        if not ((force_if_empty and count == 0) or age > ttl):
+            return False
         sr.run_sync(store, quiet=True)
         return True
-    return False
+    finally:
+        lock.release()
+
+
+def _schedule_full_sync(store: "sr.Store") -> bool:
+    """Spawn a detached full rebuild when due; never blocks the hook."""
+    try:
+        if not sr.full_sync_due(store):
+            return False
+        lock = sr.acquire_sync_lock(wait=0.0)
+        if lock is None:
+            return False  # another sync is already running
+        lock.release()
+        return sr.spawn_background_full_sync()
+    except Exception:
+        return False
 
 
 def _fmt_ref_note(res: dict) -> str:
@@ -143,7 +173,10 @@ def _fmt_ref_note(res: dict) -> str:
     sug = res.get("candidates") or []
     if sug:
         cands = "；".join("@%s" % sr.format_ref(r) for r in sug[:5])
-        return ("[session-ref] 未找到会话引用 @%s（标题索引无匹配）。最接近：%s。"
+        if any(r.get("_fuzzy_score") for r in sug):
+            return ("[session-ref] 未找到会话引用 @%s（标题索引无匹配）。你是不是想找：%s。"
+                    "可先用 `session_ref.py search <关键词>` 确认标题。" % (ref, cands))
+        return ("[session-ref] 未找到会话引用 @%s（标题索引无匹配）。最近会话：%s。"
                 "可先用 `session_ref.py search <关键词>` 确认标题。" % (ref, cands))
     return ("[session-ref] 未找到会话引用 @%s。可先用 `session_ref.py search <关键词>` 确认标题。"
             % ref)
@@ -261,12 +294,17 @@ def run_hook(args) -> int:
     ttl = int(getattr(args, "ttl", sr.DEFAULT_HOOK_SYNC_TTL) or sr.DEFAULT_HOOK_SYNC_TTL)
     max_chars = int(getattr(args, "max_chars", 6000) or 6000)
 
-    # SessionStart: just refresh the title index, inject nothing.
+    # SessionStart: refresh the title index synchronously only when the
+    # existing history is stale; a full rebuild is scheduled in the background
+    # so client startup is never held up.
     if event == "SessionStart":
         try:
             store = sr.Store()
-            _sync_if_stale(store, ttl=max(ttl, sr.DEFAULT_SYNC_TTL))
-            store.close()
+            try:
+                _sync_if_stale(store, ttl=max(ttl, sr.DEFAULT_SYNC_TTL))
+                _schedule_full_sync(store)
+            finally:
+                store.close()
         except Exception:
             pass
         _emit(client, event, None)
@@ -289,9 +327,15 @@ def run_hook(args) -> int:
         did_sync = _sync_if_stale(store, ttl=ttl, force_if_empty=True)
         results = [sr.resolve_ref(store, ref) for ref in refs]
         if any(r["status"] != "ok" for r in results) and not did_sync:
-            sr.run_sync(store, quiet=True)
-            results = [sr.resolve_ref(store, ref) for ref in refs]
+            lock = sr.acquire_sync_lock(wait=0.0)
+            if lock is not None:
+                try:
+                    sr.run_sync(store, quiet=True)
+                finally:
+                    lock.release()
+                results = [sr.resolve_ref(store, ref) for ref in refs]
         context = build_context(store, refs, results, max_chars)
+        _schedule_full_sync(store)
     finally:
         store.close()
     _emit(client, event, context)

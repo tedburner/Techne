@@ -7,13 +7,17 @@ Read-only towards every client data store; owns only ~/.session-ref.
 from __future__ import annotations
 
 import argparse
+import difflib
+import functools
 import hashlib
 import json
 import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
@@ -28,6 +32,9 @@ SCHEMA_VERSION = 2
 LEGACY_MIRROR_DIR_NAME = ".chatref"
 DEFAULT_SYNC_TTL = 300
 DEFAULT_HOOK_SYNC_TTL = 60
+# Background full rebuild cadence; never blocks client startup or prompts.
+FULL_SYNC_TTL = 86400
+BACKGROUND_ENV = "SESSION_REF_BACKGROUND"
 
 # Agent aliases used in `agent:title` references (e.g. claude:hello).
 AGENT_ALIASES: Dict[str, Tuple[str, ...]] = {
@@ -41,6 +48,9 @@ AGENT_ALIASES: Dict[str, Tuple[str, ...]] = {
     "kiro": ("kiro",),
     "grok": ("grok",),
     "zcode": ("zcode",),
+    "opencode": ("opencode",),
+    "deepseek": ("deepseek-harness",),
+    "dsh": ("deepseek-harness",),
     "trae": ("trae",),
     "cursor": ("cursor",),
 }
@@ -54,6 +64,8 @@ SOURCE_ALIASES: Dict[str, str] = {
     "kiro": "kiro",
     "grok": "grok",
     "zcode": "zcode",
+    "opencode": "opencode",
+    "deepseek-harness": "deepseek",
     "trae": "trae",
     "cursor": "cursor",
 }
@@ -155,19 +167,156 @@ def parse_ref(ref: str) -> Tuple[str, Optional[List[str]], str]:
       - "source": `source:<sid_or_title>` — exact key first, then title
       - "alias": `alias:title` reference (sources matched by alias, query=title)
       - "bare": bare session id or title
+
+    Agent names, aliases and display labels are matched case-insensitively and
+    ignore spaces/hyphens (so `Claude Code:...` and `claude-code:...` both work).
     """
     s = clean_title(ref)
     if s.startswith("@"):
         s = s[1:].strip()
     if ":" in s:
         head, rest = s.split(":", 1)
-        hl = head.strip().lower()
-        if hl in ad.SOURCE_LABELS:
-            # source names double as agent aliases: `codex:<sid>` or `codex:<title>`
-            return "source", [hl], rest.strip()
-        if hl in AGENT_ALIASES:
-            return "alias", list(AGENT_ALIASES[hl]), rest.strip()
+        keys = source_keys_for(head)
+        if keys:
+            hf = _fold(head)
+            if len(keys) == 1 and hf == _fold(keys[0]):
+                return "source", [keys[0]], rest.strip()
+            return "alias", keys, rest.strip()
     return "bare", None, s
+
+
+_FOLD_RE = re.compile(r"[\s\-_/\\.,，。:：·|]+")
+
+
+def _fold(text: str) -> str:
+    """Case- and separator-insensitive form used for fuzzy title matching."""
+    return _FOLD_RE.sub("", str(text or "").casefold())
+
+
+def source_keys_for(token: str) -> List[str]:
+    """Resolve an agent alias, source key or display label to canonical sources."""
+    key = _fold(token)
+    if not key:
+        return []
+    out: List[str] = []
+    for alias, srcs in AGENT_ALIASES.items():
+        if _fold(alias) == key:
+            for s in srcs:
+                if s not in out:
+                    out.append(s)
+    for src, label in ad.SOURCE_LABELS.items():
+        if _fold(src) == key or _fold(label) == key:
+            if src not in out:
+                out.append(src)
+    return out
+
+
+def expand_source_filters(values: Optional[Sequence[str]]) -> Optional[List[str]]:
+    """Normalize `--source` values (aliases/labels allowed) to canonical source keys."""
+    if not values:
+        return None
+    out: List[str] = []
+    for raw in values:
+        keys = source_keys_for(raw)
+        if not keys:
+            allowed = "、".join(list(AGENT_ALIASES.keys()) + ["claude-code", "antigravity-app", "antigravity-cli"])
+            raise ValueError("未知来源或别名：%s（可用：%s）" % (raw, allowed))
+        for k in keys:
+            if k not in out:
+                out.append(k)
+    return out
+
+
+def split_agent_query(query: str) -> Tuple[Optional[List[str]], str]:
+    """Split an `agent:标题` or `@agent:标题` search query into (sources, text)."""
+    text = clean_title(query)
+    if text.startswith("@"):
+        text = text[1:].strip()
+    if ":" in text:
+        head, rest = text.split(":", 1)
+        keys = source_keys_for(head)
+        if keys:
+            return keys, rest.strip()
+    return None, text
+
+
+def _partial_ratio(needle: str, hay: str) -> float:
+    """Best SequenceMatcher ratio of `needle` against windows of `hay` (0..1)."""
+    if not needle or not hay:
+        return 0.0
+    if needle in hay:
+        return 1.0
+    if len(needle) >= len(hay):
+        return difflib.SequenceMatcher(None, needle, hay).ratio()
+    n = len(needle)
+    best = 0.0
+    for i in range(0, len(hay) - n + 1):
+        r = difflib.SequenceMatcher(None, needle, hay[i:i + n]).ratio()
+        if r > best:
+            best = r
+            if best >= 0.999:
+                break
+    return best
+
+
+@functools.lru_cache(maxsize=65536)
+def _edit_ratio(a: str, b: str) -> float:
+    """Normalized Levenshtein similarity (1 - distance / max length)."""
+    if a == b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return 1.0 - prev[-1] / max(len(a), len(b))
+
+
+def _title_parts(title: str) -> List[str]:
+    parts = [_fold(p) for p in re.split(r"[\s/\\|,，。;；:：()（）\[\]【】_-]+", title or "") if p]
+    return [p for p in parts if p]
+
+
+def fuzzy_score(query: str, title: str) -> float:
+    """Typo-tolerant similarity between a query and a session title (0..1)."""
+    q = clean_title(query)
+    t = clean_title(title)
+    qf, tf = _fold(q), _fold(t)
+    if not qf or not tf:
+        return 0.0
+    if qf == tf:
+        return 1.0
+    if qf in tf:
+        return 0.95
+    terms = [x for x in (_fold(p) for p in q.split()) if x]
+    if not terms:
+        return 0.0
+    parts = _title_parts(t)
+    coverage = 0.0
+    for term in terms:
+        if term in tf:
+            best = 1.0
+        elif len(term) <= 1:
+            best = 0.0
+        else:
+            best = _partial_ratio(term, tf)
+            if best < 0.999:
+                for part in parts:
+                    if len(part) >= 2:
+                        sm = difflib.SequenceMatcher(None, term, part).ratio()
+                        best = max(best, _edit_ratio(term, part), sm)
+                        if best >= 0.999:
+                            break
+        coverage += best
+    coverage /= len(terms)
+    phrase = _partial_ratio(qf, tf)
+    raw = max(phrase * 0.9, coverage)
+    # Prefer concise titles when two candidates share the same similarity.
+    penalty = min(0.06, max(0, len(tf) - len(qf)) * 0.002)
+    return round(max(0.0, raw - penalty), 3)
 
 
 def _title_matches(store: "Store", sources: Sequence[str], query: str) -> List[dict]:
@@ -178,55 +327,69 @@ def _title_matches(store: "Store", sources: Sequence[str], query: str) -> List[d
     base = (
         "select * from sessions where source in (%s) and archived=0 and kind != 'subagent' " % ph
     )
-    params: List = list(sources)
-    ql = q.lower()
-    exact = store.con.execute(
-        base + "and lower(title) = ? order by coalesce(updated_at, 0) desc", params + [ql]
-    ).fetchall()
-    if exact:
-        return [dict(r) for r in exact]
-    # case-insensitive substring, plus session_id prefix (handy for short ids)
-    pat = "%" + _like_escape(q) + "%"
-    rows = store.con.execute(
-        base + "and (lower(title) like ? escape '\\' or session_id like ? escape '\\') "
-        "order by coalesce(updated_at, 0) desc",
-        params + [pat, _like_escape(q) + "%"],
-    ).fetchall()
-    return [dict(r) for r in rows]
+    rows = [dict(r) for r in store.con.execute(
+        base + "order by coalesce(updated_at, 0) desc", list(sources)).fetchall()]
+    qcf = q.casefold()
+    qfold = _fold(q)
+    if not qcf:
+        return []
+    exact: List[dict] = []
+    partial: List[dict] = []
+    for r in rows:
+        title = clean_title(r.get("title") or "")
+        tcf = title.casefold()
+        if tcf == qcf:
+            exact.append(r)
+            continue
+        # case-insensitive substring, folded (ignore spaces/hyphens) and session_id prefix
+        if (qcf in tcf) or (qfold and qfold in _fold(title)):
+            partial.append(r)
+            continue
+        sid = str(r.get("session_id") or "")
+        if sid.casefold().startswith(qcf) or (qfold and _fold(sid).startswith(qfold)):
+            partial.append(r)
+    return exact if exact else partial
 
 
 def suggest_sessions(store: "Store", sources: Optional[Sequence[str]], query: str,
-                     limit: int = 5) -> List[dict]:
-    """Best-effort suggestions for a reference that did not resolve."""
-    tokens = [t for t in re.split(r"[\s,，。:：/\\|_-]+", query) if len(t) >= 2]
-    rows: Dict[str, dict] = {}
+                     limit: int = 5, fallback_recent: bool = True,
+                     min_score: float = 0.62) -> List[dict]:
+    """Best-effort suggestions for a query that did not match exactly.
+
+    Ranks by typo-tolerant title similarity (``fuzzy_score``). When nothing is
+    similar enough, falls back to the most recent sessions only if
+    ``fallback_recent`` is true (used by `get`/Hook missing-reference hints).
+    """
+    sql = "select * from sessions where archived=0 and kind != 'subagent'"
+    params: List = []
+    if sources:
+        sql += " and source in (%s)" % ",".join("?" for _ in sources)
+        params.extend(sources)
+    sql += " order by coalesce(updated_at, 0) desc"
     try:
-        if tokens:
-            for tok in tokens[:3]:
-                pat = "%" + _like_escape(tok) + "%"
-                sql = "select * from sessions where archived=0 and kind != 'subagent' and title like ? escape '\\'"
-                params: List = [pat]
-                if sources:
-                    sql += " and source in (%s)" % ",".join("?" for _ in sources)
-                    params.extend(sources)
-                sql += " order by coalesce(updated_at, 0) desc limit ?"
-                params.append(limit)
-                for r in store.con.execute(sql, params):
-                    rows[r["key"]] = dict(r)
-        if not rows:
-            sql = "select * from sessions where archived=0 and kind != 'subagent'"
-            params = []
-            if sources:
-                sql += " and source in (%s)" % ",".join("?" for _ in sources)
-                params.extend(sources)
-            sql += " order by coalesce(updated_at, 0) desc limit ?"
-            params.append(limit)
-            for r in store.con.execute(sql, params):
-                rows[r["key"]] = dict(r)
+        rows = [dict(r) for r in store.con.execute(sql, params).fetchall()]
     except Exception:
-        pass
-    out = sorted(rows.values(), key=lambda r: -(r.get("updated_at") or 0))
-    return out[:limit]
+        return []
+    q = clean_title(query)
+    scored: List[dict] = []
+    if q:
+        tokens = [t for t in re.split(r"[\s,，。:：/\\|_-]+", q) if t]
+        qcf = q.casefold()
+        for r in rows:
+            title = r.get("title") or ""
+            ratio = fuzzy_score(q, title)
+            coverage = 0.0
+            if tokens:
+                coverage = sum(1 for t in tokens if t.casefold() in title.casefold()) / len(tokens)
+            if ratio >= min_score or (coverage and coverage >= 1.0):
+                r["_fuzzy_score"] = round(min(1.0, max(ratio, 0.9 * coverage + 0.1)), 3)
+                scored.append(r)
+    if scored:
+        scored.sort(key=lambda r: (-r["_fuzzy_score"], -(r.get("updated_at") or 0)))
+        return scored[:limit]
+    if not fallback_recent:
+        return []
+    return rows[:limit]
 
 
 def resolve_ref(store: "Store", ref: str) -> dict:
@@ -336,7 +499,7 @@ class Store:
         r = self.con.execute("select * from sessions where key=?", (key,)).fetchone()
         return dict(r) if r else None
 
-    def upsert(self, rec: dict):
+    def upsert(self, rec: dict, commit: bool = True):
         key = "%s:%s" % (rec["source"], rec["session_id"])
         now = ad.now_ms()
         msgs = rec.get("messages") or []
@@ -352,43 +515,54 @@ class Store:
         title = title[:160]
         summary = rec.get("summary") or ad.derive_title(msgs[0]["text"] if msgs else title, 200)
         pkey = ad.project_key(rec.get("project_path", ""))
-        with self.con:
-            self.con.execute(
-                """
-                insert into sessions(key, source, session_id, title, project_key, project_path,
-                    created_at, updated_at, message_count, archived, kind, fingerprint,
-                    source_path, summary, meta_json, indexed_at, last_seen)
-                values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                on conflict(key) do update set
-                    title=excluded.title, project_key=excluded.project_key, project_path=excluded.project_path,
-                    created_at=excluded.created_at, updated_at=excluded.updated_at,
-                    message_count=excluded.message_count, archived=excluded.archived, kind=excluded.kind,
-                    fingerprint=excluded.fingerprint, source_path=excluded.source_path,
-                    summary=excluded.summary, meta_json=excluded.meta_json, indexed_at=excluded.indexed_at,
-                    last_seen=excluded.last_seen
-                """,
-                (
-                    key, rec["source"], rec["session_id"], title, pkey, rec.get("project_path", ""),
-                    rec.get("created_at"), rec.get("updated_at"), len(msgs), int(bool(rec.get("archived"))),
-                    rec.get("kind", "chat"), rec.get("fingerprint", ""), rec.get("source_path", ""),
-                    summary, json.dumps(rec.get("meta") or {}, ensure_ascii=False), now, now,
-                ),
-            )
-            self.con.execute("delete from messages where session_key=?", (key,))
-            self.con.executemany(
-                "insert into messages(session_key, idx, role, text, ts) values(?,?,?,?,?)",
-                [(key, i, m["role"], m["text"], m.get("ts")) for i, m in enumerate(msgs)],
-            )
-            self.con.execute("delete from tombstones where key=?", (key,))
+        self.con.execute(
+            """
+            insert into sessions(key, source, session_id, title, project_key, project_path,
+                created_at, updated_at, message_count, archived, kind, fingerprint,
+                source_path, summary, meta_json, indexed_at, last_seen)
+            values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            on conflict(key) do update set
+                title=excluded.title, project_key=excluded.project_key, project_path=excluded.project_path,
+                created_at=excluded.created_at, updated_at=excluded.updated_at,
+                message_count=excluded.message_count, archived=excluded.archived, kind=excluded.kind,
+                fingerprint=excluded.fingerprint, source_path=excluded.source_path,
+                summary=excluded.summary, meta_json=excluded.meta_json, indexed_at=excluded.indexed_at,
+                last_seen=excluded.last_seen
+            """,
+            (
+                key, rec["source"], rec["session_id"], title, pkey, rec.get("project_path", ""),
+                rec.get("created_at"), rec.get("updated_at"), len(msgs), int(bool(rec.get("archived"))),
+                rec.get("kind", "chat"), rec.get("fingerprint", ""), rec.get("source_path", ""),
+                summary, json.dumps(rec.get("meta") or {}, ensure_ascii=False), now, now,
+            ),
+        )
+        self.con.execute("delete from messages where session_key=?", (key,))
+        self.con.executemany(
+            "insert into messages(session_key, idx, role, text, ts) values(?,?,?,?,?)",
+            [(key, i, m["role"], m["text"], m.get("ts")) for i, m in enumerate(msgs)],
+        )
+        self.con.execute("delete from tombstones where key=?", (key,))
+        if commit:
+            self.con.commit()
 
-    def touch(self, rec: dict):
-        key = "%s:%s" % (rec["source"], rec["session_id"])
+    def touch(self, rec: dict, commit: bool = True):
+        self.touch_many([rec], commit=commit)
+
+    def touch_many(self, recs: Iterable[dict], commit: bool = True):
+        """Batch `last_seen` updates into one statement/transaction."""
         now = ad.now_ms()
-        with self.con:
-            self.con.execute(
-                "update sessions set last_seen=?, source_path=coalesce(nullif(?,''), source_path) where key=?",
-                (now, rec.get("source_path", ""), key),
-            )
+        rows = [
+            (now, rec.get("source_path", ""), "%s:%s" % (rec["source"], rec["session_id"]))
+            for rec in recs
+        ]
+        if not rows:
+            return
+        self.con.executemany(
+            "update sessions set last_seen=?, source_path=coalesce(nullif(?,''), source_path) where key=?",
+            rows,
+        )
+        if commit:
+            self.con.commit()
 
     def mark_missing(self, source: str, seen_keys: Iterable[str], reason: str = "source_deleted") -> int:
         seen = set(seen_keys)
@@ -435,7 +609,9 @@ def run_sync(store: Store, home: Optional[Path] = None, only: Optional[Sequence[
              full: bool = False, quiet: bool = False) -> List[dict]:
     adapters = ad.build_adapters(home=home, only=only)
     known = {} if full else store.rows_by_key()
+    had_sessions = bool(store.con.execute("select 1 from sessions limit 1").fetchone())
     results: List[dict] = []
+    scanned_ok = False
     for adapter in adapters:
         probe = adapter.probe()
         res = {
@@ -448,41 +624,174 @@ def run_sync(store: Store, home: Optional[Path] = None, only: Optional[Sequence[
             results.append(res)
             continue
         seen = set()
+        touched: List[dict] = []
         scan_ok = True
         try:
             for rec in adapter.iter_sessions(known):
                 key = "%s:%s" % (rec["source"], rec["session_id"])
                 seen.add(key)
                 if rec.get("unchanged"):
-                    store.touch(rec)
+                    touched.append(rec)
                     res["unchanged"] += 1
                     continue
                 existed = key in known
-                store.upsert(rec)
+                store.upsert(rec, commit=False)
                 if existed:
                     res["updated"] += 1
                 else:
                     res["new"] += 1
+            # One transaction per source instead of one commit per session.
+            store.touch_many(touched, commit=False)
+            store.con.commit()
+            scanned_ok = True
         except Exception as exc:  # keep other sources working
+            try:
+                store.con.rollback()
+            except Exception:
+                pass
             scan_ok = False
             res["warnings"].append("扫描失败: %s: %s" % (type(exc).__name__, exc))
         if scan_ok:
             res["deleted"] = store.mark_missing(adapter.source, seen)
         results.append(res)
-    store.set_meta("last_sync", str(ad.now_ms()))
+    now = ad.now_ms()
+    store.set_meta("last_sync", str(now))
+    if (full or not had_sessions) and scanned_ok:
+        store.set_meta("last_full_sync", str(now))
     return results
+
+
+def sync_age_seconds(store: Store) -> float:
+    last = store.get_meta("last_sync")
+    try:
+        return (ad.now_ms() - int(last)) / 1000.0 if last else 1e12
+    except ValueError:
+        return 1e12
+
+
+def full_sync_due(store: Store, ttl: Optional[int] = None) -> bool:
+    limit = FULL_SYNC_TTL if ttl is None else ttl
+    last = store.get_meta("last_full_sync")
+    try:
+        age = (ad.now_ms() - int(last)) / 1000.0 if last else 1e12
+    except ValueError:
+        age = 1e12
+    return age > limit
+
+
+class SyncLock:
+    """Cross-process advisory lock for `<index-home>/sync.lock`."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._fh = None
+
+    def acquire(self) -> bool:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(self.path, "a+b")
+        except OSError:
+            return False
+        try:
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write(b"0")
+                fh.flush()
+            fh.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            try:
+                fh.close()
+            except OSError:
+                pass
+            return False
+        self._fh = fh
+        return True
+
+    def release(self) -> None:
+        fh = self._fh
+        if fh is None:
+            return
+        self._fh = None
+        try:
+            fh.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            fh.close()
+        except OSError:
+            pass
+
+
+def acquire_sync_lock(home: Optional[Path] = None, wait: float = 0.0) -> Optional[SyncLock]:
+    path = (Path(home) if home else ref_home()) / "sync.lock"
+    deadline = time.monotonic() + max(0.0, float(wait))
+    while True:
+        lock = SyncLock(path)
+        if lock.acquire():
+            return lock
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.1)
+
+
+def background_enabled() -> bool:
+    return os.environ.get(BACKGROUND_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def spawn_background_full_sync() -> bool:
+    """Start `sync --full --background` detached; the caller returns immediately."""
+    if not background_enabled():
+        return False
+    try:
+        script = os.path.abspath(__file__)
+        py = sys.executable or "python3"
+        cmd = [py, "-B", script, "sync", "--full", "--background"]
+        kwargs = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "close_fds": True,
+        }
+        if os.name == "nt":
+            flags = 0
+            for name in ("DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP", "CREATE_NO_WINDOW"):
+                flags |= getattr(subprocess, name, 0) or 0
+            kwargs["creationflags"] = flags
+        else:
+            kwargs["start_new_session"] = True
+        subprocess.Popen(cmd, **kwargs)
+        return True
+    except Exception:
+        return False
 
 
 def maybe_sync(store: Store, args) -> None:
     if getattr(args, "no_sync", False):
         return
-    last = store.get_meta("last_sync")
+    if sync_age_seconds(store) <= DEFAULT_SYNC_TTL:
+        return
+    lock = acquire_sync_lock(wait=0.0)
+    if lock is None:
+        return
     try:
-        age = (ad.now_ms() - int(last)) / 1000 if last else 1e9
-    except ValueError:
-        age = 1e9
-    if age > DEFAULT_SYNC_TTL:
+        # Another process may have refreshed while we waited for the lock.
+        if sync_age_seconds(store) <= DEFAULT_SYNC_TTL:
+            return
         run_sync(store, only=getattr(args, "source", None), quiet=True)
+    finally:
+        lock.release()
 
 
 # ---------------------------------------------------------------------------
@@ -542,26 +851,38 @@ def clean_legacy_mirrors(cwd: Path) -> int:
 # ---------------------------------------------------------------------------
 
 def cmd_sync(args) -> int:
+    background = bool(getattr(args, "background", False))
+    lock = acquire_sync_lock(wait=5.0 if background else 30.0)
+    if lock is None:
+        if background:
+            return 0
+        print("另一个同步进程正在运行，请稍后重试。", file=sys.stderr)
+        return 1
     store = Store()
-    results = run_sync(store, only=args.source, full=args.full)
-    total_new = sum(r["new"] for r in results)
-    total_upd = sum(r["updated"] for r in results)
-    total_del = sum(r["deleted"] for r in results)
-    if args.json:
-        out = {"sources": results, "new": total_new, "updated": total_upd, "deleted": total_del}
-        print(json.dumps(out, ensure_ascii=False, indent=2))
-    else:
-        print("增量同步完成：新增 %d，更新 %d，源端删除 %d" % (total_new, total_upd, total_del))
-        for r in results:
-            if not r["available"]:
-                print("- %-17s 未发现本地数据（跳过）" % r["source"])
-                continue
-            line = "- %-17s 新 %d / 更 %d / 未变 %d / 删 %d" % (
-                r["source"], r["new"], r["updated"], r["unchanged"], r["deleted"])
-            print(line)
-            for w in r["warnings"]:
-                print("    注意：%s" % w)
-    store.close()
+    try:
+        if background and args.full and not full_sync_due(store):
+            return 0
+        results = run_sync(store, only=args.source, full=args.full)
+        total_new = sum(r["new"] for r in results)
+        total_upd = sum(r["updated"] for r in results)
+        total_del = sum(r["deleted"] for r in results)
+        if args.json:
+            out = {"sources": results, "new": total_new, "updated": total_upd, "deleted": total_del}
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+        else:
+            print("增量同步完成：新增 %d，更新 %d，源端删除 %d" % (total_new, total_upd, total_del))
+            for r in results:
+                if not r["available"]:
+                    print("- %-17s 未发现本地数据（跳过）" % r["source"])
+                    continue
+                line = "- %-17s 新 %d / 更 %d / 未变 %d / 删 %d" % (
+                    r["source"], r["new"], r["updated"], r["unchanged"], r["deleted"])
+                print(line)
+                for w in r["warnings"]:
+                    print("    注意：%s" % w)
+    finally:
+        store.close()
+        lock.release()
     return 0
 
 
@@ -586,68 +907,131 @@ def search_sessions(store: Store, query: str, sources: Optional[List[str]] = Non
 
     Default matches titles only (fast, matches the `agent:title` reference
     model). Pass ``deep=True`` to also match summaries and message bodies.
+    Matching is case-insensitive and ignores space/hyphen differences
+    (`claudecode` finds `Claude Code`); whitespace-separated terms are ANDed.
+    A leading ``agent:`` / ``@agent:title`` prefix restricts the sources.
+    Each hit carries ``_match``: exact | title | folded | deep | recent.
     """
-    terms = [t for t in re.split(r"\s+", query.strip()) if t]
-    sql = ["select s.* from sessions s where 1=1"]
+    prefix_sources, text = split_agent_query(query or "")
+    if prefix_sources:
+        if sources:
+            sources = [s for s in sources if s in prefix_sources]
+            if not sources:
+                return []
+        else:
+            sources = list(prefix_sources)
+    terms = [t for t in re.split(r"\s+", clean_title(text)) if t]
+
+    base = ["select s.* from sessions s where 1=1"]
     params: List = []
     if sources:
-        sql.append("and s.source in (%s)" % ",".join("?" for _ in sources))
+        base.append("and s.source in (%s)" % ",".join("?" for _ in sources))
         params.extend(sources)
     if not include_archived:
-        sql.append("and s.archived=0")
+        base.append("and s.archived=0")
     if not include_subagents:
-        sql.append("and s.kind != 'subagent'")
+        base.append("and s.kind != 'subagent'")
     if since:
-        sql.append("and coalesce(s.updated_at, 0) >= ?")
+        base.append("and coalesce(s.updated_at, 0) >= ?")
         params.append(since)
     if until:
-        sql.append("and coalesce(s.updated_at, 0) <= ?")
+        base.append("and coalesce(s.updated_at, 0) <= ?")
         params.append(until)
     if project:
         p = ad.project_key(project)
-        sql.append("and (s.project_key like ? escape '\\' or s.project_path like ? escape '\\')")
+        base.append("and (s.project_key like ? escape '\\' or s.project_path like ? escape '\\')")
         params.extend(["%" + _like_escape(p) + "%", "%" + _like_escape(project) + "%"])
-    for term in terms:
-        pat = "%" + _like_escape(term) + "%"
-        if deep:
-            sql.append(
-                "and (s.title like ? escape '\\' or s.summary like ? escape '\\' or exists ("
+    base_sql = " ".join(base)
+    base_params = list(params)
+
+    if deep and terms:
+        conds = []
+        qparams: List = []
+        for term in terms:
+            pat = "%" + _like_escape(term) + "%"
+            conds.append(
+                "(s.title like ? escape '\\' or s.summary like ? escape '\\' or exists ("
                 "select 1 from messages m where m.session_key = s.key and m.text like ? escape '\\'))"
             )
-            params.extend([pat, pat, pat])
-        else:
-            sql.append("and s.title like ? escape '\\'")
-            params.append(pat)
-    rows = store.con.execute(" ".join(sql), params).fetchall()
+            qparams.extend([pat, pat, pat])
+        rows = [dict(r) for r in store.con.execute(
+            base_sql + " and " + " and ".join(conds), base_params + qparams).fetchall()]
+        seen = {r["key"] for r in rows}
+        # SQLite LIKE misses folded titles (e.g. `claudecode` vs `Claude Code`)
+        for r in store.con.execute(base_sql, base_params).fetchall():
+            row = dict(r)
+            if row["key"] in seen:
+                continue
+            tf = _fold(row.get("title") or "")
+            if tf and all(_fold(t) and _fold(t) in tf for t in terms):
+                rows.append(row)
+                seen.add(row["key"])
+    else:
+        rows = [dict(r) for r in store.con.execute(base_sql, base_params).fetchall()]
+
+    phrase_cf = clean_title(text).casefold()
+    phrase_fold = _fold(text)
     hits: List[Tuple[float, dict]] = []
-    for r in rows:
-        row = dict(r)
-        title = row["title"] or ""
-        summary = row["summary"] or ""
+    for row in rows:
+        title = row.get("title") or ""
+        summary = row.get("summary") or ""
+        tcf = title.casefold()
+        tf = _fold(title)
         score = 0.0
         match_msg: Optional[dict] = None
-        for term in terms:
-            tl = term.lower()
-            if tl in title.lower():
-                score += 6
-        if deep:
-            msgs = store.messages(row["key"])
+        match_kind = "recent"
+        msgs: List[dict] = []
+        if terms:
+            if deep:
+                msgs = store.messages(row["key"])
+            matched_all = True
+            title_hit = False
+            folded_only = False
+            body_hit = False
             for term in terms:
-                tl = term.lower()
-                if tl in summary.lower():
-                    score += 2
-                c = 0
-                for m in msgs:
-                    if tl in m["text"].lower():
-                        c += 1
-                        if match_msg is None:
-                            match_msg = m
-                score += min(c, 3)
-        else:
-            msgs = []
-        if terms and score <= 0:
-            continue
-        if row["kind"] == "subagent":
+                tc = term.casefold()
+                tfold = _fold(term)
+                term_score = 0.0
+                if tc and tc in tcf:
+                    term_score += 6 + (1 if tcf.startswith(tc) else 0)
+                    title_hit = True
+                elif tfold and tfold in tf:
+                    term_score += 4
+                    title_hit = True
+                    folded_only = True
+                if deep:
+                    if tc and tc in summary.casefold():
+                        term_score += 2
+                        body_hit = True
+                    c = 0
+                    if tc:
+                        for m in msgs:
+                            if tc in (m.get("text") or "").casefold():
+                                c += 1
+                                if match_msg is None:
+                                    match_msg = m
+                    if c:
+                        body_hit = True
+                    term_score += min(c, 3)
+                if term_score <= 0:
+                    matched_all = False
+                    break
+                score += term_score
+            if not matched_all:
+                continue
+            if phrase_fold and phrase_fold == tf:
+                score += 12
+            elif phrase_cf and phrase_cf in tcf:
+                score += 5
+            elif phrase_fold and phrase_fold in tf:
+                score += 3
+            if title_hit and not folded_only:
+                match_kind = "title"
+            elif title_hit:
+                match_kind = "folded"
+            elif body_hit:
+                match_kind = "deep"
+        if row.get("kind") == "subagent":
             score -= 2
         if row.get("archived"):
             score -= 1
@@ -659,6 +1043,12 @@ def search_sessions(store: Store, query: str, sources: Optional[List[str]] = Non
             snippet = ad.derive_title(hint, 140)
         row["_score"] = round(score, 3)
         row["_snippet"] = snippet
+        if not terms:
+            row["_match"] = "recent"
+        elif phrase_fold and tf == phrase_fold:
+            row["_match"] = "exact"
+        else:
+            row["_match"] = match_kind
         hits.append((score, row))
     hits.sort(key=lambda x: (-x[0], -(x[1].get("updated_at") or 0)))
     return [h[1] for h in hits[:limit]]
@@ -681,46 +1071,111 @@ def _snippet(text: str, term: str, width: int = 90) -> str:
     return out
 
 
+def _search_item_json(h: dict, fuzzy: bool = False) -> dict:
+    item = {k: v for k, v in h.items() if not k.startswith("_")}
+    item["score"] = h.get("_score", 0)
+    item["snippet"] = h.get("_snippet", "")
+    item["match"] = "fuzzy" if fuzzy else h.get("_match", "title")
+    if fuzzy:
+        item["fuzzy"] = True
+    return item
+
+
+def _print_hit_list(hits: List[dict], fuzzy: bool = False) -> None:
+    for i, h in enumerate(hits, 1):
+        print("")
+        tail = ""
+        if fuzzy:
+            tail = " · 相似度 %.2f" % h.get("_fuzzy_score", 0)
+        elif h.get("_match") == "folded":
+            tail = " · 忽略空格/连字符匹配"
+        print("%d. **%s** — `%s`%s" % (i, h["ref"], h["key"], tail))
+        meta = "   %s · %s · %s" % (
+            ad.SOURCE_LABELS.get(h["source"], h["source"]),
+            h.get("project_path") or "未标注项目",
+            ad.fmt_time(h.get("updated_at")) or "时间未知",
+        )
+        if h.get("kind") == "digest":
+            meta += " · 摘要型"
+        if h.get("archived"):
+            meta += " · 已归档"
+        print(meta)
+        print("   > %s" % h["_snippet"])
+
+
 def cmd_search(args) -> int:
     store = Store()
     maybe_sync(store, args)
     since = _parse_when(args.since, False) if args.since else None
     until = _parse_when(args.until, True) if args.until else None
     sources = args.source
+    deep = getattr(args, "deep", False)
+    prefix_sources, text = split_agent_query(args.query)
     hits = search_sessions(store, args.query, sources=sources, project=args.project or "",
                            since=since, until=until, include_archived=args.include_archived,
                            include_subagents=args.include_subagents, limit=args.limit,
-                           deep=getattr(args, "deep", False))
+                           deep=deep)
     for h in hits:
         h["ref"] = format_ref(h)
+
+    fuzzy_hits: List[dict] = []
+    source_hits: List[dict] = []
+    source_note = ""
+    if not hits:
+        # A bare client name/label (`claude code`, `codex`) lists that source's sessions.
+        if not prefix_sources:
+            srcs = source_keys_for(args.query)
+            if srcs:
+                source_hits = search_sessions(
+                    store, "", sources=srcs, project=args.project or "", since=since, until=until,
+                    include_archived=args.include_archived,
+                    include_subagents=args.include_subagents, limit=args.limit)
+                for h in source_hits:
+                    h["ref"] = format_ref(h)
+                    h["_match"] = "source"
+                source_note = "、".join(ad.SOURCE_LABELS.get(s, s) for s in srcs)
+        if not source_hits:
+            if prefix_sources:
+                hint_sources = [s for s in sources if s in prefix_sources] if sources else list(prefix_sources)
+            else:
+                hint_sources = sources
+            q = text if prefix_sources else args.query
+            if q:
+                fuzzy_hits = suggest_sessions(store, hint_sources, q, limit=min(args.limit, 5),
+                                              fallback_recent=False)
+                for h in fuzzy_hits:
+                    h["ref"] = format_ref(h)
+                    h["_score"] = h.get("_fuzzy_score", 0)
+                    h["_snippet"] = ad.derive_title(h.get("summary") or h.get("title") or "", 140)
+
     if args.json:
-        print(json.dumps([
-            {k: v for k, v in h.items() if not k.startswith("_")} | {"score": h["_score"], "snippet": h["_snippet"]}
-            for h in hits
-        ], ensure_ascii=False, indent=2))
-    else:
-        if not hits:
-            hint = "可先运行 `sync --full` 重建索引，或用 `--deep` 搜索正文。"
-            print("没有找到匹配的会话。" + (hint if not getattr(args, "deep", False) else "可先运行 `sync --full` 重建索引，或放宽关键词/过滤条件。"))
+        if hits:
+            payload = [_search_item_json(h) for h in hits]
+        elif fuzzy_hits:
+            payload = [_search_item_json(h, fuzzy=True) for h in fuzzy_hits]
+        elif source_hits:
+            payload = [_search_item_json(h) for h in source_hits]
         else:
-            scope = "标题索引 + 正文" if getattr(args, "deep", False) else "标题索引"
-            print("找到 %d 条匹配（%s，按相关度排序）：" % (len(hits), scope))
-            for i, h in enumerate(hits, 1):
-                print("")
-                print("%d. **%s** — `%s`" % (i, h["ref"], h["key"]))
-                meta = "   %s · %s · %s" % (
-                    ad.SOURCE_LABELS.get(h["source"], h["source"]),
-                    h.get("project_path") or "未标注项目",
-                    ad.fmt_time(h.get("updated_at")) or "时间未知",
-                )
-                if h.get("kind") == "digest":
-                    meta += " · 摘要型"
-                if h.get("archived"):
-                    meta += " · 已归档"
-                print(meta)
-                print("   > %s" % h["_snippet"])
-            print("")
-            print("在对话中输入 `@%s` 可直接引用（需安装 Hook）；或 `get \"<ref>\"` 读取。" % hits[0]["ref"])
+            payload = []
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    elif hits:
+        scope = "标题索引 + 正文" if deep else "标题索引"
+        extra = "，忽略空格/连字符" if any(h.get("_match") == "folded" for h in hits) else ""
+        print("找到 %d 条匹配（%s%s，按相关度排序）：" % (len(hits), scope, extra))
+        _print_hit_list(hits)
+        print("")
+        print("在对话中输入 `@%s` 可直接引用（需安装 Hook）；或 `get \"<ref>\"` 读取。" % hits[0]["ref"])
+    elif fuzzy_hits:
+        print("没有找到精确匹配的会话。你是不是想找（模糊匹配，忽略大小写、空格与少量错字）：")
+        _print_hit_list(fuzzy_hits, fuzzy=True)
+        print("")
+        print("可直接 `get \"<ref>\"` 读取，或用更精确的关键词重新搜索。")
+    elif source_hits:
+        print("没有找到标题匹配；按来源「%s」列出最近会话：" % source_note)
+        _print_hit_list(source_hits)
+    else:
+        hint = "可先运行 `sync --full` 重建索引，或用 `--deep` 搜索正文。"
+        print("没有找到匹配的会话。" + (hint if not deep else "可先运行 `sync --full` 重建索引，或放宽关键词/过滤条件。"))
     store.close()
     return 0
 
@@ -950,8 +1405,13 @@ def cmd_status(args) -> int:
         "select source, count(*) as n from tombstones group by source")}
     total = sum(counts.values())
     last_sync = store.get_meta("last_sync")
+    last_full = store.get_meta("last_full_sync")
     data = {
-        "index": {"path": str(store.db_path), "sessions": total, "last_sync": local_dt(int(last_sync)) if last_sync else ""},
+        "index": {
+            "path": str(store.db_path), "sessions": total,
+            "last_sync": local_dt(int(last_sync)) if last_sync else "",
+            "last_full_sync": local_dt(int(last_full)) if last_full else "",
+        },
         "sources": [
             {
                 "source": p["source"], "label": p.get("label", ""), "available": p.get("available", False),
@@ -965,8 +1425,9 @@ def cmd_status(args) -> int:
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
-        print("索引：`%s`（%d 条会话，上次同步 %s）" % (
-            data["index"]["path"], total, data["index"]["last_sync"] or "从未"))
+        print("索引：`%s`（%d 条会话，上次同步 %s，上次全量 %s）" % (
+            data["index"]["path"], total, data["index"]["last_sync"] or "从未",
+            data["index"]["last_full_sync"] or "从未"))
         print("")
         print("| 来源 | 状态 | 会话 | 本地路径 | 备注 |")
         print("|---|---|---|---|---|")
@@ -1020,8 +1481,8 @@ def cmd_install_hooks(args) -> int:
 # ---------------------------------------------------------------------------
 
 def _add_common_sync_flags(p):
-    p.add_argument("--source", action="append", choices=list(ad.SOURCE_LABELS.keys()),
-                   help="仅处理指定来源（可重复）")
+    p.add_argument("--source", action="append", metavar="SOURCE",
+                   help="仅处理指定来源或别名（如 claude、codex、agy、wb；可重复）")
     p.add_argument("--no-sync", action="store_true", help="跳过自动增量同步")
     p.add_argument("--cwd", default=argparse.SUPPRESS, help="工作区路径（默认当前目录）")
 
@@ -1033,13 +1494,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("sync", help="增量扫描所有来源并刷新标题索引")
     p.add_argument("--full", action="store_true", help="忽略缓存全量重扫")
+    p.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true")
     _add_common_sync_flags(p)
     p.set_defaults(func=cmd_sync)
 
-    p = sub.add_parser("search", help="按标题搜索会话（默认只搜标题）")
+    p = sub.add_parser("search", help="按标题搜索会话（默认只搜标题，支持别名与模糊建议）")
     p.add_argument("query")
-    p.add_argument("--source", action="append", choices=list(ad.SOURCE_LABELS.keys()))
+    p.add_argument("--source", action="append", metavar="SOURCE",
+                   help="按来源过滤，支持别名（如 claude、codex、agy、wb；可重复）")
     p.add_argument("--project", help="按项目路径过滤（子串匹配）")
     p.add_argument("--since")
     p.add_argument("--until")
@@ -1109,6 +1572,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     if getattr(args, "roles", None) and isinstance(args.roles, str):
         args.roles = [r.strip() for r in args.roles.split(",") if r.strip()]
+    if getattr(args, "source", None):
+        try:
+            args.source = expand_source_filters(args.source)
+        except ValueError as exc:
+            parser.error(str(exc))
     try:
         return args.func(args)
     except KeyboardInterrupt:

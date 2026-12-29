@@ -27,6 +27,22 @@ def _jsonl(path: Path, rows):
     _write(path, "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
 
 
+def _zstd_bytes(data: bytes) -> bytes:
+    backend = ad._zstd_backend()
+    if backend == "stdlib":
+        from compression import zstd  # type: ignore
+        return zstd.compress(data)
+    if backend == "zstandard":
+        import zstandard  # type: ignore
+        return zstandard.ZstdCompressor().compress(data)
+    if backend == "cli":
+        import subprocess
+        proc = subprocess.run(["zstd", "-c", "-q"], input=data, capture_output=True)
+        if proc.returncode == 0:
+            return proc.stdout
+    raise RuntimeError("no zstd backend")
+
+
 def _pb_text(text: str) -> bytes:
     b = text.encode("utf-8")
     # field 1, wire type 2; length supports <128 bytes fixture text
@@ -51,11 +67,13 @@ class SessionRefTestBase(unittest.TestCase):
             "SESSION_REF_HOME_DIR": str(self.home),
             "APPDATA": str(self.appdata),
             "LOCALAPPDATA": str(self.localappdata),
+            "SESSION_REF_BACKGROUND": "0",
         })
         self.env_patch.start()
         for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "QODER_HOME", "WORKBUDDY_HOME",
                     "KIRO_HOME", "GROK_HOME", "ZCODE_HOME", "TRAE_HOME", "TRAE_CN_HOME",
-                    "CURSOR_HOME", "GEMINI_HOME", "ANTIGRAVITY_CONFIG_DIR"):
+                    "CURSOR_HOME", "GEMINI_HOME", "ANTIGRAVITY_CONFIG_DIR",
+                    "OPENCODE_HOME", "DSH_HOME", "XDG_DATA_HOME"):
             os.environ.pop(key, None)
         self.store = sr.Store()
         self._build_fixtures()
@@ -170,6 +188,86 @@ class SessionRefTestBase(unittest.TestCase):
                     (json.dumps({"type": "text", "text": "ZCode 第二问"}),))
         con.commit()
         con.close()
+        # OpenCode (v2 tables + legacy v1 tables)
+        odb = self.home / ".local" / "share" / "opencode" / "opencode.db"
+        odb.parent.mkdir(parents=True)
+        con = sqlite3.connect(str(odb))
+        con.executescript("""
+            CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, directory TEXT, title TEXT,
+                time_created INTEGER, time_updated INTEGER, time_archived INTEGER);
+            CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+                time_created INTEGER, time_updated INTEGER, data TEXT);
+            CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT);
+            CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, directory TEXT, title TEXT,
+                time_created INTEGER, time_updated INTEGER, time_archived INTEGER, time_deleted INTEGER, task_type TEXT);
+            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+            CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+        """)
+        con.execute("INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?)",
+                    ("ocv2", "proj", None, str(self.proj), "OpenCode v2 会话",
+                     1796000000000, 1796000005000, None))
+        con.execute("INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?)",
+                    ("ocsub", "proj", "ocv2", str(self.proj), "OpenCode 子代理",
+                     1796000006000, 1796000007000, None))
+        con.executemany("INSERT INTO session_message VALUES(?,?,?,?,?,?,?)", [
+            ("ocm1", "ocv2", "user", 0, 1796000001000, 1796000001000,
+             json.dumps({"text": "OpenCode 第一问"}, ensure_ascii=False)),
+            ("ocm2", "ocv2", "assistant", 1, 1796000002000, 1796000003000,
+             json.dumps({"content": [{"type": "reasoning", "text": "hidden"},
+                                     {"type": "text", "text": "OpenCode 助手答"}]}, ensure_ascii=False)),
+            ("ocm3", "ocv2", "assistant", 2, 1796000003500, 1796000003600,
+             json.dumps({"content": []})),
+            ("ocsm1", "ocsub", "user", 0, 1796000006100, 1796000006100,
+             json.dumps({"text": "子代理提问"}, ensure_ascii=False)),
+        ])
+        con.executemany("INSERT INTO session_part VALUES(?,?,?,?,?)", [
+            ("ocm2", "ocv2", 0, "text", json.dumps({"type": "text", "text": "OpenCode 助手答"}, ensure_ascii=False)),
+            ("ocm3", "ocv2", 0, "text", json.dumps({"type": "text", "text": "OpenCode 分片答"}, ensure_ascii=False)),
+        ])
+        # legacy v1-only session; duplicate ocv2 row in old table must be ignored
+        con.execute("INSERT INTO session VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    ("ocv1", "proj", None, str(self.proj), "OpenCode 旧会话",
+                     1795000000000, 1795000005000, None, None, "interactive"))
+        con.execute("INSERT INTO session VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    ("ocv2", "proj", None, str(self.proj), "旧标题应忽略",
+                     1795000000000, 1795000001000, None, None, "interactive"))
+        con.execute("INSERT INTO message VALUES('om1','ocv1',1795000001000,1795000001000,?)",
+                    (json.dumps({"role": "user"}),))
+        con.execute("INSERT INTO message VALUES('om2','ocv1',1795000002000,1795000003000,?)",
+                    (json.dumps({"role": "assistant"}),))
+        con.execute("INSERT INTO part VALUES('op1','om1','ocv1',1795000001100,?)",
+                    (json.dumps({"type": "text", "text": "旧表提问"}, ensure_ascii=False),))
+        con.execute("INSERT INTO part VALUES('op2','om2','ocv1',1795000002100,?)",
+                    (json.dumps({"type": "text", "text": "旧表回答"}, ensure_ascii=False),))
+        con.commit()
+        con.close()
+        # DeepSeek Harness (plain JSONL + subagent)
+        dsh_root = self.home / ".dsh" / "sessions"
+        _jsonl(dsh_root / "--proj--" / "dsh1" / "session.v4.jsonl", [
+            {"type": "session", "version": 4, "id": "dsh1", "createdAt": 1796000000000,
+             "cwd": str(self.proj), "delegationDepth": 0},
+            {"type": "user/message", "seq": 0, "time": 1796000001000,
+             "data": {"content": [{"type": "text", "text": "DeepSeek Harness 提问"}]}},
+            {"type": "user/message", "seq": 1, "time": 1796000001500,
+             "data": {"content": [{"type": "text",
+                                   "text": "Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\nnoise"}]}},
+            {"type": "session/title", "seq": 2, "time": 1796000001600, "data": {"title": "旧标题"}},
+            {"type": "assistant/message", "seq": 3, "time": 1796000002000,
+             "data": {"message": {"role": "assistant", "content": [
+                 {"type": "reasoning", "text": "hidden"},
+                 {"type": "text", "text": "DeepSeek Harness 回答"},
+                 {"type": "tool-call", "name": "pwsh", "arguments": "{}"}]}}},
+            {"type": "user/message", "seq": 4, "time": 1796000002500,
+             "data": {"content": [{"type": "text", "text": "<system-reminder>skills noise</system-reminder>"}]}},
+            {"type": "session/title", "seq": 5, "time": 1796000003000, "data": {"title": "DeepSeek Harness 会话"}},
+        ])
+        _jsonl(dsh_root / "--proj--" / "dshsub" / "session.v4.jsonl", [
+            {"type": "session", "version": 4, "id": "dshsub", "createdAt": 1796000010000,
+             "cwd": str(self.proj), "parentSession": "dsh1", "origin": "subagent", "delegationDepth": 1},
+            {"type": "user/message", "seq": 0, "time": 1796000011000,
+             "data": {"content": [{"type": "text", "text": "子代理任务"}]}},
+            {"type": "session/title", "seq": 1, "time": 1796000012000, "data": {"title": "DeepSeek 子代理"}},
+        ])
         # Trae memory digest
         slug = "-" + str(self.proj).replace(":", "").replace("\\", "-").replace("/", "-").lstrip("-")
         tdir = self.home / ".trae-cn" / "memory" / "projects" / slug / "20261203"
@@ -216,6 +314,8 @@ class TestSessionRef(SessionRefTestBase):
         self.assertEqual(by["kiro"]["new"], 1)
         self.assertEqual(by["grok"]["new"], 1)
         self.assertEqual(by["zcode"]["new"], 1)
+        self.assertEqual(by["opencode"]["new"], 3)
+        self.assertEqual(by["deepseek-harness"]["new"], 2)
         self.assertEqual(by["trae"]["new"], 1)
         self.assertEqual(by["cursor"]["new"], 1)
         self.assertEqual(by["antigravity-app"]["new"], 1)
@@ -238,6 +338,21 @@ class TestSessionRef(SessionRefTestBase):
         # Codex AGENTS.md injection excluded
         msgs = [m["text"] for m in self.store.messages("codex:11111111-1111-1111-1111-111111111111")]
         self.assertEqual(msgs[0], "Codex 增量索引方案")
+        # OpenCode v2 messages merge content + text parts without duplicates; legacy v1 still readable
+        self.assertEqual(self.store.get_session("opencode:ocv2")["title"], "OpenCode v2 会话")
+        self.assertEqual([m["text"] for m in self.store.messages("opencode:ocv2")],
+                         ["OpenCode 第一问", "OpenCode 助手答", "OpenCode 分片答"])
+        self.assertEqual(self.store.get_session("opencode:ocv1")["title"], "OpenCode 旧会话")
+        self.assertEqual([m["text"] for m in self.store.messages("opencode:ocv1")],
+                         ["旧表提问", "旧表回答"])
+        self.assertEqual(self.store.get_session("opencode:ocsub")["kind"], "subagent")
+        # DeepSeek Harness: last title wins, runtime context / system-reminder filtered
+        self.assertEqual(self.store.get_session("deepseek-harness:dsh1")["title"], "DeepSeek Harness 会话")
+        self.assertEqual([m["text"] for m in self.store.messages("deepseek-harness:dsh1")],
+                         ["DeepSeek Harness 提问", "DeepSeek Harness 回答"])
+        self.assertEqual(self.store.get_session("deepseek-harness:dshsub")["kind"], "subagent")
+        self.assertEqual(sr.search_sessions(self.store, "DeepSeek 子代理"), [])
+        self.assertTrue(sr.search_sessions(self.store, "DeepSeek 子代理", include_subagents=True))
         # archived hidden by default
         self.assertEqual(sr.search_sessions(self.store, "zebra"), [])
         self.assertTrue(sr.search_sessions(self.store, "zebra", include_archived=True))
@@ -340,7 +455,7 @@ class TestSessionRef(SessionRefTestBase):
         self.assertGreaterEqual(st["index"]["sessions"], 10)
         avail = {s["source"]: s["available"] for s in st["sources"]}
         for src in ("claude-code", "codex", "qoder", "workbuddy", "kiro", "grok",
-                    "zcode", "trae", "cursor", "antigravity-app"):
+                    "zcode", "opencode", "deepseek-harness", "trae", "cursor", "antigravity-app"):
             self.assertTrue(avail[src], src)
         self.assertFalse(avail["antigravity-cli"])
 
@@ -367,6 +482,67 @@ class TestSessionRef(SessionRefTestBase):
         self.assertEqual(res["zcode"]["updated"], 0)
         self.assertEqual(res["zcode"]["unchanged"], 1)
 
+    def test_deepseek_harness_zstd_and_incremental(self):
+        if ad._zstd_backend() is None:
+            self.skipTest("no zstd decoder available")
+        zpath = self.home / ".dsh" / "sessions" / "--proj--" / "dshz" / "session.v5.jsonl.zstd"
+        zpath.parent.mkdir(parents=True)
+        rows = [
+            {"type": "session", "version": 5, "id": "dshz", "createdAt": 1796000020000,
+             "cwd": str(self.proj), "delegationDepth": 0},
+            {"type": "user/message", "seq": 0, "time": 1796000021000,
+             "data": {"content": [{"type": "text", "text": "压缩提问"}]}},
+            {"type": "assistant/message", "seq": 1, "time": 1796000022000,
+             "data": {"message": {"role": "assistant", "content": [{"type": "text", "text": "压缩回答"}]}}},
+            {"type": "session/title", "seq": 2, "time": 1796000023000, "data": {"title": "压缩会话"}},
+        ]
+        raw = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n"
+        zpath.write_bytes(_zstd_bytes(raw.encode("utf-8")))
+        res = {r["source"]: r for r in self.sync()}
+        self.assertEqual(res["deepseek-harness"]["new"], 3)
+        self.assertEqual(self.store.get_session("deepseek-harness:dshz")["title"], "压缩会话")
+        self.assertEqual([m["text"] for m in self.store.messages("deepseek-harness:dshz")],
+                         ["压缩提问", "压缩回答"])
+        # live load reads the compressed source too
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = sr.main(["--cwd", str(self.proj), "get", "dsh:压缩会话", "--max-chars", "0"])
+        self.assertEqual(code, 0)
+        self.assertIn("压缩回答", out.getvalue())
+        res = {r["source"]: r for r in self.sync()}
+        self.assertEqual(res["deepseek-harness"]["updated"], 0)
+        self.assertEqual(res["deepseek-harness"]["unchanged"], 3)
+        # append an event -> reparse only the changed session
+        rows.append({"type": "assistant/message", "seq": 3, "time": 1796000024000,
+                     "data": {"message": {"role": "assistant", "content": [{"type": "text", "text": "压缩追加"}]}}})
+        raw = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n"
+        zpath.write_bytes(_zstd_bytes(raw.encode("utf-8")))
+        res = {r["source"]: r for r in self.sync()}
+        self.assertEqual(res["deepseek-harness"]["updated"], 1)
+        self.assertIn("压缩追加", [m["text"] for m in self.store.messages("deepseek-harness:dshz")])
+
+    def test_opencode_incremental_update(self):
+        self.sync()
+        odb = self.home / ".local" / "share" / "opencode" / "opencode.db"
+        con = sqlite3.connect(str(odb))
+        con.execute("INSERT INTO session_message VALUES(?,?,?,?,?,?,?)",
+                    ("ocm4", "ocv2", "user", 3, 1796000008000, 1796000008000,
+                     json.dumps({"text": "OpenCode 新增追问"}, ensure_ascii=False)))
+        con.execute("UPDATE session_v2 SET time_updated = ? WHERE id = 'ocv2'", (1796000008000,))
+        con.commit()
+        con.close()
+        res = {r["source"]: r for r in self.sync()}
+        self.assertEqual(res["opencode"]["updated"], 1)
+        self.assertIn("OpenCode 新增追问", [m["text"] for m in self.store.messages("opencode:ocv2")])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = sr.main(["--cwd", str(self.proj), "get", "opencode:OpenCode v2 会话", "--max-chars", "0"])
+        self.assertEqual(code, 0)
+        self.assertIn("OpenCode 新增追问", out.getvalue())
+        res = {r["source"]: r for r in self.sync()}
+        self.assertEqual(res["opencode"]["updated"], 0)
+        self.assertEqual(res["opencode"]["unchanged"], 3)
+
 
     def test_alias_resolution_and_suggestions(self):
         self.sync()
@@ -385,6 +561,78 @@ class TestSessionRef(SessionRefTestBase):
         miss = sr.resolve_ref(self.store, "claude:不存在的标题")
         self.assertEqual(miss["status"], "missing")
         self.assertTrue(miss["candidates"])
+
+    def test_fuzzy_search_aliases_and_hints(self):
+        self.sync()
+        # case / separator / token-order insensitive title matching
+        self.assertEqual([h["key"] for h in sr.search_sessions(self.store, "REVIEW session")],
+                         ["claude-code:c1"])
+        folded = sr.search_sessions(self.store, "reviewsession")
+        self.assertEqual([h["key"] for h in folded], ["claude-code:c1"])
+        self.assertEqual(folded[0]["_match"], "folded")
+        self.assertEqual([h["key"] for h in sr.search_sessions(self.store, "codex 增量")],
+                         ["codex:11111111-1111-1111-1111-111111111111"])
+        # agent: prefix works in search and intersects with --source
+        pref = sr.search_sessions(self.store, "codex:增量索引")
+        self.assertEqual([h["key"] for h in pref], ["codex:11111111-1111-1111-1111-111111111111"])
+        self.assertEqual(len(sr.search_sessions(self.store, "@claude:Review")), 1)
+        self.assertEqual(sr.search_sessions(self.store, "claude:Review", sources=["codex"]), [])
+        # aliases / labels resolve for refs, --source and queries
+        self.assertEqual(sr.expand_source_filters(["claude", "agy"]),
+                         ["claude-code", "antigravity-app", "antigravity-cli"])
+        self.assertEqual(sr.expand_source_filters(["opencode", "deepseek"]),
+                         ["opencode", "deepseek-harness"])
+        self.assertEqual(sr.resolve_ref(self.store, "OpenCode:OpenCode v2 会话")["row"]["key"],
+                         "opencode:ocv2")
+        self.assertEqual(sr.resolve_ref(self.store, "deepseek:DeepSeek Harness 会话")["row"]["key"],
+                         "deepseek-harness:dsh1")
+        self.assertEqual(sr.resolve_ref(self.store, "DeepSeek Harness:DeepSeek Harness 会话")["row"]["key"],
+                         "deepseek-harness:dsh1")
+        self.assertEqual(sr.format_ref(self.store.get_session("deepseek-harness:dsh1")),
+                         "deepseek:DeepSeek Harness 会话")
+        self.assertEqual(sr.resolve_ref(self.store, "Claude Code:Review session ref design")["row"]["key"],
+                         "claude-code:c1")
+        self.assertEqual(sr.resolve_ref(self.store, "claude:review session ref design")["row"]["key"],
+                         "claude-code:c1")
+        # typo-tolerant suggestions are hints only, never auto-resolved
+        sug = sr.suggest_sessions(self.store, None, "codx", fallback_recent=False)
+        self.assertTrue(sug)
+        self.assertEqual(sug[0]["key"], "codex:11111111-1111-1111-1111-111111111111")
+        miss = sr.resolve_ref(self.store, "claude:Review sessoin")
+        self.assertEqual(miss["status"], "missing")
+        self.assertTrue(miss["candidates"])
+        self.assertEqual(miss["candidates"][0]["key"], "claude-code:c1")
+        self.assertTrue(miss["candidates"][0].get("_fuzzy_score"))
+        # CLI: fuzzy hint, JSON flag, --source alias, source-only fallback
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sr.main(["search", "codx", "--no-sync"]), 0)
+        self.assertIn("你是不是想找", out.getvalue())
+        self.assertIn("codex:Codex 增量索引", out.getvalue())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sr.main(["search", "codx", "--json", "--no-sync"]), 0)
+        arr = json.loads(out.getvalue())
+        self.assertEqual(arr[0]["match"], "fuzzy")
+        self.assertTrue(arr[0]["fuzzy"])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sr.main(["search", "Review", "--source", "claude", "--no-sync"]), 0)
+        self.assertIn("claude:Review session ref design", out.getvalue())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sr.main(["search", "claude code", "--no-sync"]), 0)
+        self.assertIn("按来源「Claude Code」", out.getvalue())
+        self.assertIn("claude-code:c1", out.getvalue())
+        # Hook: label-with-space reference resolves; typo yields a "did you mean" hint
+        raw = self._hook("claude", "UserPromptSubmit",
+                         {"prompt": '@"Claude Code:Review session ref design" 总结', "cwd": str(self.proj)})
+        self.assertIn('key="claude-code:c1"', json.loads(raw)["hookSpecificOutput"]["additionalContext"])
+        raw = self._hook("claude", "UserPromptSubmit",
+                         {"prompt": '@"codex:Codex 增量索影" 总结', "cwd": str(self.proj)})
+        ctx = json.loads(raw)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("你是不是想找", ctx)
+        self.assertIn("codex:Codex 增量索引", ctx)
 
     def _hook(self, client, event, payload, ttl="0"):
         out = io.StringIO()
@@ -536,6 +784,70 @@ class TestSessionRef(SessionRefTestBase):
         self.assertIn("visible", text)
         data = json.loads(settings.read_text(encoding="utf-8"))
         self.assertNotIn("hooks", data)
+
+    def test_index_persists_history_and_tracks_full_sync(self):
+        self.sync()
+        last_full = self.store.get_meta("last_full_sync")
+        self.assertTrue(last_full)
+        self.assertFalse(sr.full_sync_due(self.store))
+        # index is a persistent SQLite database: reopening keeps history
+        other = sr.Store()
+        try:
+            self.assertGreaterEqual(len(other.rows_by_key()), 10)
+            self.assertTrue(other.messages("claude-code:c1"))
+            self.assertEqual(other.get_meta("last_full_sync"), last_full)
+            self.assertEqual(other.get_meta("last_sync"), self.store.get_meta("last_sync"))
+        finally:
+            other.close()
+        self.sync(full=True)
+        self.assertFalse(sr.full_sync_due(self.store))
+        self.assertEqual(self.store.get_meta("last_full_sync") != last_full, True)
+
+    def test_sync_lock_blocks_concurrent_sync(self):
+        first = sr.acquire_sync_lock(wait=0.0)
+        self.assertIsNotNone(first)
+        try:
+            self.assertIsNone(sr.acquire_sync_lock(wait=0.0))
+        finally:
+            first.release()
+        second = sr.acquire_sync_lock(wait=0.0)
+        self.assertIsNotNone(second)
+        second.release()
+
+    def test_maybe_sync_skips_when_lock_busy(self):
+        lock = sr.acquire_sync_lock(wait=0.0)
+        try:
+            with mock.patch.object(sr, "run_sync") as run_sync:
+                sr.maybe_sync(self.store, sr.build_parser().parse_args(["sync"]))
+            self.assertFalse(run_sync.called)
+        finally:
+            lock.release()
+
+    def test_session_start_schedules_async_full_sync_when_due(self):
+        self.sync()
+        self.store.set_meta("last_full_sync", "1")  # long ago: due
+        with mock.patch.dict(os.environ, {"SESSION_REF_BACKGROUND": "1"}), \
+                mock.patch.object(sr.subprocess, "Popen") as popen:
+            raw = self._hook("claude", "SessionStart", {"source": "startup"})
+        self.assertEqual(raw, "")
+        self.assertEqual(popen.call_count, 1)
+        cmd = popen.call_args[0][0]
+        self.assertIn("sync", cmd)
+        self.assertIn("--full", cmd)
+        self.assertIn("--background", cmd)
+        self.assertIs(popen.call_args[1].get("stdout"), sr.subprocess.DEVNULL)
+
+    def test_background_sync_skips_when_full_is_fresh(self):
+        self.sync()
+        with mock.patch.object(sr, "run_sync") as run_sync:
+            code = sr.main(["sync", "--full", "--background"])
+        self.assertEqual(code, 0)
+        self.assertFalse(run_sync.called)
+        self.store.set_meta("last_full_sync", "1")
+        with mock.patch.object(sr, "run_sync") as run_sync:
+            code = sr.main(["sync", "--full", "--background"])
+        self.assertEqual(code, 0)
+        self.assertTrue(run_sync.called)
 
 
 if __name__ == "__main__":

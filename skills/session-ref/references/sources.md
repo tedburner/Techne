@@ -13,6 +13,8 @@
 | `kiro` | Kiro IDE / CLI | `~/.kiro/sessions/*.json` + `sessions.json`；IDE 目录见下 | `history[].message`（content 为字符串或文本块数组） | 未绑定工作区的会话项目为“未标注” |
 | `grok` | Grok Build / Grok Bot | `~/.grok/agent-host-daemon/sessions/<id>/{session.sqlite,meta.json}` | SQLite `cursorDiskKV` 的 `agentKv:blob:*` JSON（role/content）；meta 提供标题与归档 | 只取 user/assistant 消息；系统提示与工具噪声跳过 |
 | `zcode` | ZCode | `~/.zcode/cli/db/db.sqlite` | SQLite：`session` + `message` + `part`（`part.data.type=text`） | 带 WAL 时复制快照再读；子代理默认不在搜索里 |
+| `opencode` | OpenCode | `~/.local/share/opencode/opencode.db` | SQLite：新版 `session_v2` + `session_message` + `session_part`（助手文本合并 `content` 文本块与 `type=text` 分片）；兼容旧版 `session` + `message` + `part` | 带 WAL 时复制快照再读；`session_v2` 与旧表按会话 id 去重，新版优先；子代理默认不在搜索里 |
+| `deepseek-harness` | DeepSeek Harness | `~/.dsh/sessions/<项目>/<会话>/session.v*.jsonl`（或 `.jsonl.zstd`） | 追加式事件日志：`session` 头 + `user/message` + `assistant/message`（仅取 text 块）+ `session/title`（末条为准） | `.zstd` 依赖 Python 3.14+、`zstandard` 或 `zstd` 命令，缺失时报 warning；过滤 `Current runtime context` 与 `system-reminder` 注入；子代理默认不搜索 |
 | `trae` | Trae IDE（摘要）/ Trae CLI | `~/.trae-cn/memory/projects/<slug>/<日期>/session_memory_<sid>.jsonl`；`~/.trae/cli/state_5.sqlite` 的 `threads` + `rollout_path` | IDE：把每日 memory 摘要聚合为 `kind=digest` 会话；CLI：按 rollout JSONL 解析 | IDE 主会话库 `ModularData/ai-agent/database.db` 为加密格式，不解析；仅摘要时不能当逐字原文 |
 | `cursor` | Cursor Agent | `~/.cursor/projects/<project>/agent-transcripts/<sid>/<sid>.jsonl` | JSONL：`{role, message.content}` | 仅发现本地已有 transcript 的会话；项目路径从目录名回推 |
 
@@ -21,7 +23,7 @@
 - **Kiro IDE**：Windows `%APPDATA%\Kiro\User\globalStorage\kiro.kiroagent\sessions`；macOS `~/Library/Application Support/Kiro/User/globalStorage/kiro.kiroagent/sessions`；Linux `~/.config/Kiro/User/globalStorage/kiro.kiroagent/sessions`。
 - **Grok** 额外候选：应用数据目录下的 `Grok` / `Grok Bot` 中 `agent-host-daemon/sessions`。
 - **Trae** 额外候选：`~/.trae/memory/projects` 与各平台应用数据目录 `Trae CN` / `Trae` 下的 `memory/projects`。加密库位置通常为 `<应用数据>/Trae CN/ModularData/ai-agent/database.db`（Windows 为 `%APPDATA%`，macOS 为 `~/Library/Application Support`，Linux 为 `~/.config`）。
-- **WorkBuddy / Qoder / ZCode / Cursor**：均优先读取用户主目录下的点目录，Windows 与 macOS 路径规则一致（`~` 展开即可）。
+- **WorkBuddy / Qoder / ZCode / Cursor / OpenCode / DeepSeek Harness**：均优先读取用户主目录下的点目录（OpenCode 为 `~/.local/share/opencode`；DeepSeek Harness 为 `~/.dsh`），Windows 与 macOS 路径规则一致（`~` 展开即可）。OpenCode 另识别 `XDG_DATA_HOME`（其下 `opencode/opencode.db`）。
 
 ## 环境变量覆盖
 
@@ -37,6 +39,8 @@
 | `KIRO_HOME` | Kiro 根目录（读取其下 `sessions`） |
 | `GROK_HOME` | Grok 根目录（读取 `agent-host-daemon/sessions`） |
 | `ZCODE_HOME` | ZCode 根目录（读取 `cli/db/db.sqlite`） |
+| `OPENCODE_HOME` | OpenCode 数据根目录（读取其下 `opencode.db`；未设置时用 `XDG_DATA_HOME/opencode` 或 `~/.local/share/opencode`） |
+| `DSH_HOME` | DeepSeek Harness 根目录（读取其下 `sessions/`） |
 | `TRAE_HOME` / `TRAE_CN_HOME` | Trae CLI 与 Trae CN（含 memory）根目录 |
 | `CURSOR_HOME` | Cursor 根目录（读取其下 `projects`） |
 
@@ -44,7 +48,7 @@
 
 - **用户文本清洗**：剥离 `system-reminder`、`environment_context`、`user_info`、`timestamp` 等包裹标签；存在 `<user_query>` 时只取其内容；跳过 AGENTS.md、权限说明等上下文注入。
 - **消息角色**：`user`、`assistant`，以及 Trae memory 聚合出的 `digest`（仅摘要）。
-- **指纹**：文件型来源使用 `size:mtime_ns`；SQLite 来源使用会话级更新时间与消息数（ZCode/Grok 为文件 stat）；Antigravity 使用 `step_count + last_modified_time + 会话库 stat`。
+- **指纹**：文件型来源（含 DeepSeek Harness）使用 `size:mtime_ns`；SQLite 来源使用会话级更新时间与消息数（ZCode/OpenCode），Grok 为文件 stat；Antigravity 使用 `step_count + last_modified_time + 会话库 stat`。
 - **WAL 处理**：检测到 `-wal` 有内容时，将数据库、WAL、SHM 复制到临时目录后再打开，退出时关闭连接并清理临时目录；源库不被加锁或改动。
 - **编码与容错**：所有文件按 UTF-8 读取并允许替换非法字节；单行 JSON 解析失败跳过该行，不中断整个来源；SQLite 表结构不匹配时该来源记 warning，其余来源继续。
 
