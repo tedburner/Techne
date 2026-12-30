@@ -40,6 +40,7 @@ def _skill_roots(client: str) -> List[Path]:
         roots.append(_env_dir("CLAUDE_CONFIG_DIR", home / ".claude") / "skills")
     elif client == "codex":
         roots.append(home / ".agents" / "skills")
+        roots.append(_env_dir("CODEX_HOME", home / ".codex") / "skills")
     else:
         gemini = _env_dir("GEMINI_HOME", home / ".gemini")
         roots.append(_env_dir("ANTIGRAVITY_CONFIG_DIR", gemini / "config") / "skills")

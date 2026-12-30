@@ -308,3 +308,25 @@ else:
 """
         subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT / "scripts",
                        env=self.env, check=True, timeout=30)
+
+    def test_codex_hook_falls_back_to_codex_home_skills_symlink(self):
+        # Simulate external skill manager (e.g. magpie) symlinking session-ref into ~/.codex/skills
+        external = self.home / "external-lib/session-ref/scripts"
+        external.mkdir(parents=True)
+        (external / "session_ref.py").write_text("# stub\n", encoding="utf-8")
+        (self.codex / "skills").mkdir(parents=True)
+        target_link = self.codex / "skills/session-ref"
+        try:
+            target_link.symlink_to(self.home / "external-lib/session-ref", target_is_directory=True)
+        except OSError:
+            self.skipTest("Symlink creation unavailable")
+
+        result = self.cli("--harness", "codex", "--hooks", apply=True)
+        expected_script = str((target_link / "scripts/session_ref.py").absolute())
+        self.assertEqual(result["actions"][0]["script"], expected_script)
+        self.assertIn((target_link / "scripts/session_ref.py").as_posix(),
+                      self.hooks.read_text(encoding="utf-8"))
+        status = self.cli("--status")
+        self.assertEqual([a["action"] for a in status["actions"]], ["installed"])
+        self.cli("--uninstall", "--harness", "codex", "--hooks", apply=True)
+        self.assertTrue(target_link.is_symlink())
