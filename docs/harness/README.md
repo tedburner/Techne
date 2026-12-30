@@ -12,7 +12,12 @@
 | **交互式选项确认** | `AskUserQuestion` | `request_user_input` | `ask_question` | 正文列出清晰编号选项供回复 |
 | **子代理委派** | `Agent` | `spawn_agent` | `invoke_subagent`（`self` / `research`） | 串行执行或调用 `/maestro` |
 | **进度步骤清单** | Todo 工具 | Plan / Checklist | `update_steps` | 在回复中维护简短阶段列表 |
+| **Autopilot 入口** | `/autopilot` | `$autopilot` | 在请求里点名 `autopilot` | 读取已安装的 `autopilot/SKILL.md`，按当前会话能力执行 |
 | **本地脚本执行** | `Bash` | Shell 工具 | `run_command` | 按各技能“降级兜底”手工核查 |
+
+### Autopilot 跨客户端恢复
+
+三端使用同一份技能正文和本地检查点，不依赖专属调度字段、Hook、子代理或后台服务。切换客户端时打开同一工作树，提供运行编号，先核实状态与当前授权。没有共享工作树时依据原工单和验收证据人工恢复。按需同时安装 `shipyard`、`maestro`、`git-commit`，使用各自的技能目录解析脚本。
 
 ## 安装器与路径
 

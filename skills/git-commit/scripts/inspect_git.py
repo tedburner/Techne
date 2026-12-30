@@ -383,10 +383,25 @@ def fit_diff(result, budget=OUTPUT_BUDGET):
             del entry["truncated"]
 
 
-def scan_diff_secrets(diff_bytes):
+def scan_history(span):
+    # Stream every patch, including changes reverted before the tip.
+    cmd = ["git", "--no-optional-locks", "-c", "core.quotePath=false", "log", "--format=",
+           "--root", "-m", "-p", "--no-renames", "--no-ext-diff", "--no-textconv",
+           "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U0", span]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        risks = scan_diff_secrets(proc.stdout)
+        if proc.wait():
+            raise ValueError("git log failed during history scan")
+        return risks
+
+
+def scan_diff_secrets(lines):
     by_path = {}
     current_file = None
-    for line in diff_bytes.splitlines():
+    for raw in lines:
+        line = raw.rstrip(b"\r\n")
+        if line.startswith(b"diff --git "):
+            current_file = None
         if line.startswith(b"+++ b/"):
             current_file = os.fsdecode(line[6:])
             if is_sensitive_name(current_file):
@@ -450,25 +465,43 @@ def push_check(branch, head, track, preferred_remote=None):
         if ahead == 0:
             return {"ready": False, "reason": "up-to-date",
                     "remote": remote, "target": target, "ahead": 0, "behind": 0}
-        log_raw = git("log", "--no-color", "--format=%h%x00%s", "FETCH_HEAD..HEAD").decode(errors="replace")
-        commits = [{"hash": h, "subject": s} for line in log_raw.splitlines() if "\0" in line
-                   for h, s in [line.split("\0", 1)]]
-        risks = scan_diff_secrets(git("diff", "--no-color", "-U0", "FETCH_HEAD..HEAD"))
-        blocking = any(r["confidence"] == "high" for r in risks)
-        reason = "secret-risk" if blocking else ("ok-with-warnings" if risks else "ok")
-        return {"ready": not blocking, "reason": reason,
-                "remote": remote, "target": target, "first_push": False,
-                "ahead": ahead, "behind": 0, "commits": commits, "secret_risks": risks}
-
-    log_raw = git("log", "--no-color", "-n", "50", "--format=%h%x00%s", "HEAD").decode(errors="replace")
+    span = f"FETCH_HEAD..{head}" if remote_exists else head
+    if not remote_exists:
+        ahead = int(git("rev-list", "--count", head))
+    log_raw = git("log", "--no-color", "-n", "50", "--format=%h%x00%s", span).decode(errors="replace")
     commits = [{"hash": h, "subject": s} for line in log_raw.splitlines() if "\0" in line
                for h, s in [line.split("\0", 1)]]
-    risks = scan_diff_secrets(git("log", "--no-color", "-n", "20", "-p", "-U0", "HEAD"))
+    risks = scan_history(span)
     blocking = any(r["confidence"] == "high" for r in risks)
     reason = "secret-risk" if blocking else ("ok-with-warnings" if risks else "ok")
     return {"ready": not blocking, "reason": reason,
-            "remote": remote, "target": target, "first_push": True,
-            "ahead": len(commits), "behind": 0, "commits": commits, "secret_risks": risks}
+            "remote": remote, "target": target, "first_push": not remote_exists,
+            "commits_truncated": ahead > len(commits), "ahead": ahead, "behind": 0, "commits": commits, "secret_risks": risks}
+
+
+def merge_check(branch, head, source, target):
+    """Inspect local branches only. Never move a ref or resolve conflicts."""
+    report = {"source": source, "target": target, "head": head, "ready": False}
+    if not head or branch != target or source == target:
+        return dict(report, reason="wrong-target")
+    git("check-ref-format", "refs/heads/" + source)
+    tip = git("rev-parse", "--verify", f"refs/heads/{source}^{{commit}}").decode().strip()
+    report["sourceHead"] = tip
+    if git("status", "--porcelain", "--untracked-files=all"):
+        return dict(report, reason="dirty")
+    for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"):
+        if Path(os.fsdecode(git("rev-parse", "--git-path", marker).strip())).exists():
+            return dict(report, reason="operation-in-progress")
+    behind, ahead = map(int, git("rev-list", "--left-right", "--count", f"{head}...{tip}").split())
+    report.update(ahead=ahead, behind=behind)
+    if not ahead or behind:
+        return dict(report, reason="already-merged" if not ahead else "non-fast-forward")
+    span = f"{head}..{tip}"
+    risks = scan_history(span)
+    report["secret_risks"] = risks
+    if risks:
+        return dict(report, reason="secret-risk")
+    return dict(report, ready=True, reason="fast-forward")
 
 
 def main():
@@ -479,7 +512,10 @@ def main():
                         help="Include diff stats and filtered/truncated diff excerpts for the selected scope")
     parser.add_argument("--max-diff-lines", type=int, default=120,
                         help="Max diff lines per file when --with-diff is set (default: 120)")
-    parser.add_argument("--push-check", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--merge-check", nargs=2, metavar=("SOURCE", "TARGET"),
+                      help="Check a local fast-forward into the current target branch")
+    mode.add_argument("--push-check", action="store_true",
                         help="Run read-only remote push preflight (ls-remote, fetch, ahead/behind, secret scan)")
     parser.add_argument("--remote", default=None, help="Preferred remote for --push-check when upstream is unset")
     args = parser.parse_args()
@@ -487,6 +523,10 @@ def main():
     os.chdir(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\r\n")))
     branch = git("symbolic-ref", "--quiet", "HEAD", optional=True).decode().strip().removeprefix("refs/heads/")
     head = git("rev-parse", "--verify", "--quiet", "HEAD", optional=True).decode().strip()
+    if args.merge_check:
+        report = merge_check(branch, head, *args.merge_check)
+        sys.stdout.buffer.write(compact(report) + b"\n")
+        return 0 if report["ready"] else 1
     track = tracking(branch, head)
     if args.push_check:
         report = push_check(branch, head, track, preferred_remote=args.remote)

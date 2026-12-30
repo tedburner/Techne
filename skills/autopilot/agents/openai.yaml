@@ -1,0 +1,4 @@
+interface:
+  display_name: "Autopilot 自主推进"
+  short_description: "按验收目标持续实施、验证与返工，支持有限轮次、检查点恢复和按授权交付"
+  default_prompt: "使用 $autopilot 在本地持续推进当前任务，直到验收通过或达到停止条件。"

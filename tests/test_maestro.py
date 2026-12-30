@@ -155,6 +155,80 @@ class MaestroTests(unittest.TestCase):
         self.assertTrue(res["readOnlyViolation"])
         self.assertIn("unexpected.txt", res["touchedFiles"])
 
+    def test_managed_workspace_guards_and_recovery(self):
+        def workspace(action, ok=True):
+            proc = subprocess.run([sys.executable, "-B", SCRIPT.with_name("worktree.py"), action, "T-3"],
+                                  cwd=self.repo, capture_output=True)
+            self.assertEqual(proc.returncode, 0 if ok else 1, proc.stderr)
+            if ok:
+                return json.loads(proc.stdout)
+
+        info = workspace("create")
+        folder = Path(info["worktree"])
+        workspace("create", False)
+        self.assertEqual(workspace("status")["base"], info["base"])
+        (folder / ".gitignore").write_text("cache")
+        workspace("remove", False)
+        subprocess.run(["git", "add", ".gitignore"], cwd=folder, check=True)
+        subprocess.run(["git", "commit", "-qm", "ignore"], cwd=folder, check=True)
+        workspace("remove", False)
+        subprocess.run(["git", "merge", "--ff-only", "-q", info["branch"]], cwd=self.repo, check=True)
+        (folder / "cache").write_text("keep")
+        workspace("remove", False)
+        (folder / "cache").unlink()
+        self.assertTrue(workspace("remove")["removed"])
+        self.assertFalse(folder.exists())
+        self.assertTrue(Path(info["record"]).is_dir())
+
+    def test_managed_workspace_squash_and_patch_merge_cleanup(self):
+        def workspace(action, task, *extra, ok=True):
+            proc = subprocess.run(
+                [sys.executable, "-B", SCRIPT.with_name("worktree.py"), action, task, *extra],
+                cwd=self.repo, capture_output=True,
+            )
+            self.assertEqual(proc.returncode, 0 if ok else 1, proc.stderr)
+            if ok:
+                return json.loads(proc.stdout)
+
+        # Squash-merged worktree (2 commits squashed into 1 on target)
+        info = workspace("create", "T-squash")
+        folder = Path(info["worktree"])
+        (folder / "a.txt").write_text("one\n", encoding="utf-8")
+        subprocess.run(["git", "add", "a.txt"], cwd=folder, check=True)
+        subprocess.run(["git", "commit", "-qm", "part 1"], cwd=folder, check=True)
+        (folder / "b.txt").write_text("two\n", encoding="utf-8")
+        subprocess.run(["git", "add", "b.txt"], cwd=folder, check=True)
+        subprocess.run(["git", "commit", "-qm", "part 2"], cwd=folder, check=True)
+
+        subprocess.run(["git", "merge", "--squash", "-q", info["branch"]], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "squash PR"], cwd=self.repo, check=True)
+        squash_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+
+        # Without --merged-commit, squash-merged worktree is preserved
+        workspace("remove", "T-squash", ok=False)
+        # Base commit is rejected as --merged-commit
+        workspace("remove", "T-squash", "--merged-commit", info["base"], ok=False)
+        # Dirty worktree is still refused even with valid --merged-commit
+        (folder / "untracked.tmp").write_text("wip", encoding="utf-8")
+        workspace("remove", "T-squash", "--merged-commit", squash_sha, ok=False)
+        (folder / "untracked.tmp").unlink()
+        # Clean worktree with verified target commit removes safely
+        removed = workspace("remove", "T-squash", "--merged-commit", squash_sha)
+        self.assertTrue(removed["removed"])
+        self.assertEqual(removed["mergedCommit"], squash_sha)
+
+        # Cherry-picked single commit is detected via patchMerged
+        info2 = workspace("create", "T-cherry")
+        folder2 = Path(info2["worktree"])
+        (folder2 / "c.txt").write_text("cherry\n", encoding="utf-8")
+        subprocess.run(["git", "add", "c.txt"], cwd=folder2, check=True)
+        subprocess.run(["git", "commit", "-qm", "cherry commit"], cwd=folder2, check=True)
+        tip2 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=folder2, text=True).strip()
+        subprocess.run(["git", "cherry-pick", tip2], cwd=self.repo, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertTrue(workspace("status", "T-cherry")["patchMerged"])
+        self.assertTrue(workspace("remove", "T-cherry")["removed"])
+
     def test_dirty_worktree_blocked_for_write_scene(self):
         self._register_mock_claude()
         (self.repo / "dirty.txt").write_text("uncommitted\n", encoding="utf-8")

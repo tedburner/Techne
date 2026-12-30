@@ -53,6 +53,55 @@ class Shipyard(unittest.TestCase):
             self.assertNotIn("Traceback", proc.stderr)
             return proc.stdout
 
+    def test_ready_local_only(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            design = root / "design.md"
+            design.write_text(DESIGN, encoding="utf-8")
+            tasks = TASKS.replace("1 / 2", "1 / 6").replace("1 / 1", "1 / 5")
+            for task, dep in [("3a", "无"), ("4", "T-1"), ("5", "T-1, T-3a"), ("6", "待审批")]:
+                tasks += (f'\n<a id="task-t-{task}"></a>\n### [ ] T-{task} 本地\n'
+                          f'[设计](design.md#design-1)\n**依赖**\n- {dep}\n**验收条件**\n测试通过\n')
+            (root / "tasks.md").write_text(tasks, encoding="utf-8")
+
+            def status():
+                return json.loads(subprocess.check_output([sys.executable, "-B", "-X", "utf8",
+                                                           SCRIPT, root, "--status"]))
+
+            report = status()
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(report["ready"], ["T-3a", "T-4"])
+            self.assertEqual(set(report["blocked"]), {"T-5", "T-6"})
+            self.assertEqual(report["external"], ["T-2a"])
+            self.assertEqual(report["pending_tasks_external"][0]["id"], "T-2a")
+            design.write_text(DESIGN.replace("进行中", "暂停"), encoding="utf-8")
+            self.assertEqual(status()["ready"], [])
+            design.write_text(DESIGN.replace("1 / 1", "0 / 1"), encoding="utf-8")
+            self.assertEqual(status()["ready"], [])
+
+    def test_multiline_dependencies_and_fail_closed(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "design.md").write_text(DESIGN, encoding="utf-8")
+            tasks = TASKS.replace("1 / 2", "2 / 5").replace("1 / 1", "2 / 4")
+            tasks += (
+                '\n<a id="task-t-3"></a>\n### [x] T-3 前置\n[设计](design.md#design-1)\n'
+                "**验证记录**\n\n2026-12-30 通过。\n"
+                '\n<a id="task-t-4"></a>\n### [ ] T-4 多行依赖\n[设计](design.md#design-1)\n'
+                "**依赖**\n- T-1\n- T-3\n**验收条件**\n测试通过\n"
+                '\n<a id="task-t-5"></a>\n### [ ] T-5 含文字条件\n[设计](design.md#design-1)\n'
+                "**依赖**\n- T-1\n- 待审批\n**验收条件**\n测试通过\n"
+            )
+            (root / "tasks.md").write_text(tasks, encoding="utf-8")
+            report = json.loads(subprocess.check_output(
+                [sys.executable, "-B", "-X", "utf8", SCRIPT, root, "--status"]
+            ))
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(report["ready"], ["T-4"])
+            self.assertEqual(report["blocked"].get("T-5"), "需人工核对依赖")
+
     def test_light_and_full(self):
         self.check(design=DESIGN.replace("实施", "设计"))
         self.assertIn("1/2, 1/1", self.check(design=DESIGN, tasks=TASKS))

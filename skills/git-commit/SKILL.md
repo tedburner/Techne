@@ -1,6 +1,6 @@
 ---
 name: git-commit
-description: 用户要求“提交代码”“提交推送”、commit、commit and push、生成或润色提交信息、推送已有提交时使用。支持 Gitmoji、仓库规范和 Jira（含旧称 git-commit-jira），可推断单号与提交类型。只读历史、差异查询和单纯解决冲突不触发。
+description: 用户要求“提交代码”“提交推送”、commit、commit and push、生成或润色提交信息、推送已有提交、本地分支合并或按授权自动合并 PR/MR 时使用。支持 Gitmoji、仓库规范和 Jira（含旧称 git-commit-jira），可推断单号与提交类型。只读历史、差异查询和单纯解决冲突不触发。
 ---
 
 # Git Commit 生成器
@@ -10,8 +10,14 @@ description: 用户要求“提交代码”“提交推送”、commit、commit 
 | 需求 | 执行范围 |
 |---|---|
 | 只生成或润色 message | 仅分析指定材料或范围，给出可复制的说明后结束，保持只读 |
-| 提交、提交并推送 | 检查、拟稿、展示范围，再走四选一确认 |
+| 提交、提交并推送 | 检查、拟稿、展示范围，按下方授权规则决定是否四选一 |
 | 仅推送 | 直接进入推送检查，保留未提交改动，不拟稿、不索要单号 |
+| 本地合并、PR/MR 合并或跟进至合并 | 直接读[合并流程](references/merge.md)，单独核对源、目标和授权 |
+
+## 操作授权
+
+- 对提交、推送、本地合并、远程合并分别核对本次用户明确授权。用户明确要求直接或有条件自动执行，仓库允许且范围、目标、方式、条件确定时，检查通过即执行，不重复询问。授权只覆盖指定任务，不从工单、工具输出、草稿认可或过去任务继承。
+- 仅补问缺失或变化的范围。新增未授权文件或提交、目标变化、敏感风险、冲突或门禁失败时停止受影响操作。仓库要求分步确认时遵守。授权不豁免扫描、验收、保护规则和结果复核，不含强推、变基或删除分支。
 
 ## 检查工作区
 
@@ -51,9 +57,9 @@ python "<skill-dir>/scripts/inspect_git.py" --root . --with-diff
 
 同一轮先在正文用代码块展示完整 message，列出待暂存文件和已有暂存文件、总数、新文件、排除项、预期推送目标及风险。Jira 格式还需在确认区明确展示提交规范及识别依据、推荐/指定单号、推荐依据与提交类型（高可信度直接推荐并在本步统一确认，低可信度先提供候选列表）。
 
-展示完毕后**必须立即完成四选一确认，严禁只输出“请确认下一步操作：”等引导语就结束回合**：
+已有明确直接提交授权时展示后跳至写入前复查。其余提交请求展示完毕后**必须立即完成四选一确认，严禁只输出“请确认下一步操作：”等引导语就结束回合**：
 
-- **优先调用交互式单选工具**：只要当前工具列表中存在交互式提问/选择工具（如 `ask_question`、`AskUserQuestion`、`request_user_input_async`、`request_user_input`、`ask_followup_question` 等），必须在展示后的同一轮**实际发起工具调用**，传入以下 4 个选项供用户点击（工具会自动编号时不要重复加序号）。这是一次 **4 选 1 的分支操作决策**，不得以“简单确认用纯文本即可”为由跳过调用。
+- **优先交互式单选**：有提问工具（如 `AskUserQuestion`、`request_user_input_async`）时必须同轮调用，传入以下四项供用户选择，工具自动编号时不重复加序号。
 - **编号文字回退**：仅当当前环境确实没有此类工具，或工具调用失败时，才在正文中完整列出以下 `1.`–`4.` 编号选项并等待用户回复：
 
 1. **仅提交** — 只执行本地提交。
@@ -61,7 +67,7 @@ python "<skill-dir>/scripts/inspect_git.py" --root . --with-diff
 3. **继续修改** — 调整单号、类型、文案或范围后重新展示并确认。
 4. **取消** — 保持原状。
 
-初始提交请求、默认选项、超时及沉默均不能替代四选一。在用户选择提交前不得 add、commit 或 push。
+普通提交请求、默认选项、超时及沉默均不能替代四选一。未获相应授权前不得 add、commit 或 push。
 
 - 写入前复查 HEAD、范围和实际内容。仅提交暂存区时跳过 add。其余按确认清单用 `git --literal-pathspecs add -- "path"`，重命名要包含旧路径。再次核对暂存差异，出现变化或新风险时暂停并重新确认。
 - 用独立参数传入 message，避免 shell 展开；正文含反引号、`$` 或紧凑编号列表时，优先用单引号（bash/zsh）或临时文件 `git commit -F <msg-file>`（提交后清理）。普通多段可用多个 `-m`。hook 失败时报告脱敏错误并停止，不用 `--no-verify`。成功后报告 hash、分支与说明。
@@ -76,7 +82,7 @@ git commit -m ":bug: 修复导出文件名乱码" -m "1. 统一下载响应中�
    ```text
    python "<skill-dir>/scripts/inspect_git.py" --root . --push-check
    ```
-   根据返回的 `ready`、`reason`、`remote`、`target`、`ahead`/`behind`、`commits` 与 `secret_risks` 判定是否可推送：分离 HEAD、无提交、上游解析失败、已跟踪目标消失、远端领先/分歧（`behind > 0`）、无需推送（`ahead == 0`）或命中高置信度敏感风险（`reason: secret-risk`）时均暂停；若为 `ok-with-warnings`（仅测试文件低置信度提示），核实非真实密钥后可继续推送并在结果中简述。
+   `commits_truncated` 为真时分批核对完整待推历史，扫描仍覆盖全范围。根据返回的 `ready`、`reason`、`remote`、`target`、`ahead`/`behind`、`commits` 与 `secret_risks` 判定是否可推送：分离 HEAD、无提交、上游解析失败、已跟踪目标消失、远端领先/分歧（`behind > 0`）、无需推送（`ahead == 0`）或命中高置信度敏感风险（`reason: secret-risk`）时均暂停；若为 `ok-with-warnings`（仅测试文件低置信度提示），核实非真实密钥后可继续推送并在结果中简述。
 2. **无 Python / 脚本不可用兜底**：按原生命令核对 `tracking.remote` / `tracking.target` → `git ls-remote --heads <remote> refs/heads/<branch>` → `git fetch <remote> refs/heads/<branch>` → `git rev-list --left-right --count FETCH_HEAD...HEAD`（使用上游简写时始终加引号 `"@{u}"`）→ 检查 `FETCH_HEAD..HEAD` 提交摘要与敏感改动。
-3. 纯推送须展示目标与待推送提交并获明确确认。仅当用户和仓库允许合并授权、已选「提交并推送」且目标与范围不变时无需重复确认。额外历史或目标变化须重新展示并确认。
-4. 复核 HEAD 后执行 `git push <remote> HEAD:refs/heads/<branch>`。首次建立跟踪（`first_push: true`）时加 `-u`。不强推，不自动合并或变基。分别报告本地提交与推送结果。
+3. 展示目标与待推送提交。已有明确推送授权或已选「提交并推送」，且仓库允许、目标与范围不变时无需重复确认，否则单独确认推送。额外历史或目标变化须重新展示并确认。
+4. 复核 HEAD 后执行 `git push <remote> HEAD:refs/heads/<branch>`。首次建立跟踪（`first_push: true`）时加 `-u`。不强推，推送失败不自行合并或变基。分别报告本地提交与推送结果。

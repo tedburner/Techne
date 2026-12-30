@@ -1,14 +1,14 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "my-skills",
-  "description": "Personal Agent Skills collection for Claude Code, Codex, and Antigravity: article-translate, git-commit, janitor, maestro, minesweeper, repo-architecture-flow, s3-upload, session-ref, shipyard, tech-graph.",
+  "description": "Personal Agent Skills collection for Claude Code, Codex, and Antigravity: article-translate, autopilot, git-commit, janitor, maestro, minesweeper, repo-architecture-flow, s3-upload, session-ref, shipyard, tech-graph.",
   "owner": {
     "name": "tedburner"
   },
   "plugins": [
     {
       "name": "my-skills",
-      "description": "Installs the full My Skills toolkit (10 skills): /my-skills:article-translate, /my-skills:git-commit, /my-skills:janitor, /my-skills:maestro, /my-skills:minesweeper, /my-skills:repo-architecture-flow, /my-skills:s3-upload, /my-skills:session-ref, /my-skills:shipyard, /my-skills:tech-graph.",
+      "description": "Installs the full My Skills toolkit (11 skills): /my-skills:article-translate, /my-skills:autopilot, /my-skills:git-commit, /my-skills:janitor, /my-skills:maestro, /my-skills:minesweeper, /my-skills:repo-architecture-flow, /my-skills:s3-upload, /my-skills:session-ref, /my-skills:shipyard, /my-skills:tech-graph.",
       "version": "1.1.0",
       "category": "development",
       "source": "./",
@@ -27,8 +27,20 @@
       "strict": false
     },
     {
+      "name": "my-skills-autopilot",
+      "description": "按可验证目标持续实施、验证和返工，支持单 Agent、接续 Shipyard 清单、按授权串联 Maestro 与 Git Commit、暂停和恢复。用户要求自主推进到验收通过、限轮迭代优化或恢复 Autopilot 运行时使用。未要求自主迭代的单次修复、只查进度、仅派活或仅提交不触发。",
+      "version": "1.1.0",
+      "category": "development",
+      "source": "./skills/autopilot",
+      "homepage": "https://github.com/tedburner/techne",
+      "skills": [
+        "./"
+      ],
+      "strict": false
+    },
+    {
       "name": "my-skills-git-commit",
-      "description": "用户要求“提交代码”“提交推送”、commit、commit and push、生成或润色提交信息、推送已有提交时使用。支持 Gitmoji、仓库规范和 Jira（含旧称 git-commit-jira），可推断单号与提交类型。只读历史、差异查询和单纯解决冲突不触发。",
+      "description": "用户要求“提交代码”“提交推送”、commit、commit and push、生成或润色提交信息、推送已有提交、本地分支合并或按授权自动合并 PR/MR 时使用。支持 Gitmoji、仓库规范和 Jira（含旧称 git-commit-jira），可推断单号与提交类型。只读历史、差异查询和单纯解决冲突不触发。",
       "version": "1.1.0",
       "category": "development",
       "source": "./skills/git-commit",
@@ -52,7 +64,7 @@
     },
     {
       "name": "my-skills-maestro",
-      "description": "统一编排本机已安装的 AI 编程 CLI（Codex、Claude Code、Antigravity、OpenCode、Pi 及任意 ACP 后端）：支持多模型独立出方案、看方案挑刺、审改动、随口咨询，以及结构化 Brief 派活、工作通道（Lanes）路由、队列调度与主控验收合入。用户说“让 Codex/Claude/Gemini/OpenCode/Pi 审一下或做这块”“多模型协作”“独立出一份方案”“配置派活通道/Lanes”“派给外部 CLI 实现并验收”时触发。任务极小可直接完成或用户明确要求由当前助手亲自编写时不触发。",
+      "description": "统一编排本机已安装的 AI 编程 CLI（Codex、Claude Code、Antigravity、OpenCode、Pi 及任意 ACP 后端）：支持多模型独立出方案、看方案挑刺、审改动、随口咨询，以及结构化 Brief 派活、工作通道（Lanes）路由、多阶段派活、隔离工作区、恢复与主控验收。用户说“让 Codex/Claude/Gemini/OpenCode/Pi 审一下或做这块”“多模型协作”“独立出一份方案”“配置派活通道/Lanes”“派给外部 CLI 实现并验收”时触发。任务极小可直接完成或用户明确要求由当前助手亲自编写时不触发。",
       "version": "1.1.0",
       "category": "development",
       "source": "./skills/maestro",
@@ -112,7 +124,7 @@
     },
     {
       "name": "my-skills-shipyard",
-      "description": "当用户需要技术方案落盘、概要设计（HLD）、详细设计（LLD）、任务拆解（工单/tasks.md）、实施计划， 或要按已有设计跨会话继续开发（如“继续某项目”“推进下一步工单”）时使用。 适用于需要文档化记录决策、契约与验收进度的功能或项目；仅需口头快速讨论或无需方案拆解的小改动不使用。",
+      "description": "当用户需要技术方案落盘、概要设计（HLD）、详细设计（LLD）、任务拆解（工单/tasks.md）、实施计划、就绪任务查询， 或要按已有设计跨会话继续开发（如“继续某项目”“推进下一步工单”）时使用。 适用于需要文档化记录决策、契约与验收进度的功能或项目；仅需口头快速讨论或无需方案拆解的小改动不使用。",
       "version": "1.1.0",
       "category": "development",
       "source": "./skills/shipyard",

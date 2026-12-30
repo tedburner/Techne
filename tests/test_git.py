@@ -34,6 +34,30 @@ class GitInspection(unittest.TestCase):
         self.output_size = len(proc.stdout)
         return json.loads(proc.stdout) if proc.stdout.strip() else proc.stderr.decode(errors="replace")
 
+    def test_local_merge_preflight(self):
+        self.commit("base")
+        self.git("checkout", "-b", "feature")
+        self.commit("feature")
+        args = ("--merge-check", "feature", "topic/demo-123")
+        self.assertEqual(self.inspect(1, *args)["reason"], "wrong-target")
+        self.git("checkout", "topic/demo-123")
+        report = self.inspect(0, *args)
+        self.assertTrue(report["ready"])
+        self.assertNotEqual(report["sourceHead"], report["head"])
+        (self.root / "note").write_text("pending")
+        self.assertEqual(self.inspect(1, *args)["reason"], "dirty")
+        self.commit("local", "note")
+        self.assertEqual(self.inspect(1, *args)["reason"], "non-fast-forward")
+
+    def test_merge_scans_intermediate_commits_without_exposing_values(self):
+        self.commit("base")
+        self.git("checkout", "-b", "feature")
+        self.commit('token = "FAKE_VALUE"')
+        self.commit("clean")
+        self.git("checkout", "topic/demo-123")
+        result = self.inspect(1, "--merge-check", "feature", "topic/demo-123")
+        self.assertEqual(result["reason"], "secret-risk")
+
     def test_jira_candidates_by_source(self):
         self.git("branch", "-m", "main")
         self.assertEqual(self.inspect()["jira_candidates"], {"branch": [], "history": []})
@@ -257,6 +281,7 @@ class GitInspection(unittest.TestCase):
 
         # Unpushed commit introducing a secret -> blocked without leaking value
         self.commit('api_key="FAKE_VALUE"', "leak.txt", ":wrench: bad config")
+        self.commit("clean again", "leak.txt")
         blocked = self.inspect(1, "--push-check")
         self.assertFalse(blocked["ready"])
         self.assertEqual(blocked["reason"], "secret-risk")

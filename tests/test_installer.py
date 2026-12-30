@@ -40,6 +40,22 @@ class Installer(unittest.TestCase):
         self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
         return json.loads(result.stdout)
 
+    def test_autopilot_and_companions_across_clients(self):
+        names = ["autopilot", "shipyard", "maestro", "git-commit"]
+        args = ["--harness", "claude", "codex", "antigravity", "--skills", *names]
+        self.cli(*args, apply=True)
+        for folder in (self.home / ".claude/skills", self.home / ".agents/skills",
+                       self.home / ".gemini/config/skills"):
+            for name in names:
+                self.assertTrue((folder / name / "SKILL.md").is_file())
+            for rel in ("agents/openai.yaml", "references/checkpoints.md", "scripts/checkpoint.py"):
+                self.assertEqual((folder / "autopilot" / rel).read_bytes(),
+                                 (ROOT / "skills/autopilot" / rel).read_bytes())
+        self.cli("--uninstall", "--harness", "codex", "--skills", *names, apply=True)
+        self.assertTrue((self.home / ".gemini/config/skills/autopilot/SKILL.md").is_file())
+        self.cli("--uninstall", apply=True)
+        self.assertFalse((self.home / ".gemini/config/skills/autopilot").exists())
+
     def test_read_only_and_confirmation(self):
         self.cli("--detect")
         self.cli("--status")

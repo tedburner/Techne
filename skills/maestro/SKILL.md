@@ -1,6 +1,6 @@
 ---
 name: maestro
-description: 统一编排本机已安装的 AI 编程 CLI（Codex、Claude Code、Antigravity、OpenCode、Pi 及任意 ACP 后端）：支持多模型独立出方案、看方案挑刺、审改动、随口咨询，以及结构化 Brief 派活、工作通道（Lanes）路由、队列调度与主控验收合入。用户说“让 Codex/Claude/Gemini/OpenCode/Pi 审一下或做这块”“多模型协作”“独立出一份方案”“配置派活通道/Lanes”“派给外部 CLI 实现并验收”时触发。任务极小可直接完成或用户明确要求由当前助手亲自编写时不触发。
+description: 统一编排本机已安装的 AI 编程 CLI（Codex、Claude Code、Antigravity、OpenCode、Pi 及任意 ACP 后端）：支持多模型独立出方案、看方案挑刺、审改动、随口咨询，以及结构化 Brief 派活、工作通道（Lanes）路由、多阶段派活、隔离工作区、恢复与主控验收。用户说“让 Codex/Claude/Gemini/OpenCode/Pi 审一下或做这块”“多模型协作”“独立出一份方案”“配置派活通道/Lanes”“派给外部 CLI 实现并验收”时触发。任务极小可直接完成或用户明确要求由当前助手亲自编写时不触发。
 ---
 
 # Maestro 指挥家
@@ -20,7 +20,7 @@ python "<skill-dir>/scripts/maestro.py" <子命令>
 ## 核心红线
 
 1. **先授权后派发**：只在用户点名外部模型、明确同意多模型协作或同意派活时调用；绝不悄悄外包或静默替换用户点名的模型。
-2. **主控独自提交**：外部助手严禁 `git commit` / `git push` / 开 MR。任何写入类派活回来后，必须由你亲自重跑验证门禁、通读完整 Diff，确认无越界后再由你提交。
+2. **主控独自提交**：外部助手严禁 `git commit` / `git push` / 开 MR。任何写入类派活回来后，必须由你亲自重跑验证门禁、通读完整 Diff，确认无越界后由主控按 Git Commit 流程核对各项授权，派活授权不含提交、合并或推送。
 3. **结论当线索，不盲信自报**：审方案、审改动或派活回来的报告（含“测试已通过”）一律视为线索，必须回代码库核实并亲跑门禁；汇报时向用户说明哪些出自外部模型、哪些已由你核实。
 4. **严格边界与信任门禁**：
    - 只读场景（`plan` / `check` / `review` / `ask`）自动启用原生只读模式与事后目录指纹校验（`readOnlyViolation`）。
@@ -44,7 +44,8 @@ python "<skill-dir>/scripts/maestro.py" show
 | 用户意图 | 模式 / 命令 | 按需阅读参考 |
 |---|---|---|
 | 出方案、看方案、审改动、随便问、多模型并行对比 | **轻量协作**：`run plan\|check\|review\|ask <目录> <任务>` | `scenes/*.md`（脚本自动加载） |
-| 把明确编码任务派给外部 CLI 实现、返工或验收合入 | **工程派活**：写结构化 Brief → `run work <干净目录> <brief文件>` → 验收并提交 | [references/brief-and-review.md](references/brief-and-review.md) |
+| 把明确编码任务派给外部 CLI 实现、返工或验收合入 | **工程派活**：写结构化 Brief → `run work <干净目录> <brief文件>` → 验收 | [references/brief-and-review.md](references/brief-and-review.md) |
+| 多阶段派活、并行实施、接续 Shipyard、恢复或清理工作区 | 按依赖选任务，隔离执行，记录检查点 | [多阶段流程](references/multi-stage.md) |
 | 连续执行多步编码队列 | **队列派活**：逐项 `run work`，约束前传与终审 | [references/multi-task-queues.md](references/multi-task-queues.md) |
 | 配置按任务类型路由（`feature` / `tests` / `ui` 等 Lanes） | **通道配置**：`setup --usage` → 提案确认 → `lane set` | [references/fleet-and-lanes.md](references/fleet-and-lanes.md) |
 | 接入自定义 CLI / ACP 后端或独立环境变量文件 | **后端扩展**：`member <名> <类型> <命令>` | [references/backends-and-acp.md](references/backends-and-acp.md) |
@@ -86,7 +87,7 @@ python "<skill-dir>/scripts/maestro.py" run check . "复核修改后的方案" -
    ```
 3. **读取 `result.json`**：每次 `run` 都会原子写入 `result.json`（含 `status`、`sessionId`、`touchedFiles`、`readOnlyViolation`、`finalMessage`、`problems`）。退出码 `3` 表示触发了只读或擅自提交护栏，必须立即审查工作树。
 4. **独立验收**：亲自重跑项目测试/构建/Lint 门禁，对照 Brief 通读全部 Diff（含未跟踪文件与测试改动）。
-5. **返工或合入**：需返工时用 `--resume <member:session-id>` 发送增量修正 Brief；全部通过后由**你**合并并提交，同时向用户显式汇报对方做出的关键设计取舍。
+5. **返工或合入**：需返工时用 `--resume <member:session-id>` 发送增量修正 Brief；全部通过后由**你**按授权分别处理提交和合并，同时向用户显式汇报对方做出的关键设计取舍。
 
 ---
 

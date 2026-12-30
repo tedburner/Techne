@@ -58,7 +58,7 @@ def validate(root, quiet=False):
         header_entries = ROW.findall(header_text)
         rows = dict(ROW.findall(text))
         rows.update(dict(header_entries))
-        for field in ("当前阶段", "项目状态", "项目阶段与状态", "设计进度", "验收进度"):
+        for field in ("当前阶段", "项目状态", "项目阶段与状态", "设计进度", "验收进度", "清单状态", "确认依据与日期"):
             if sum(key == field for key, _ in header_entries) > 1:
                 errors.append(f"{name}: 重复状态字段 {field}")
         ids = ANCHOR.findall(text)
@@ -156,6 +156,21 @@ def validate(root, quiet=False):
     return errors, warnings
 
 
+def dependency_block(body):
+    """Only an explicit, complete dependency list can make a task ready."""
+    parts = re.split(r"(?m)^\*\*依赖\*\*[ \t]*$", body)
+    if len(parts) != 2:
+        return None
+    block = re.split(r"(?m)^\*\*", parts[1], maxsplit=1)[0].strip()
+    lines = [re.sub(r"^-\s+", "", line.strip()) for line in block.splitlines() if line.strip()]
+    if not lines:
+        return None
+    if lines == ["无"]:
+        return []
+    ids = [item for line in lines for item in re.split(r"\s*[,，、]\s*", line) if item]
+    return ids if ids and all(re.fullmatch(r"T-[1-9]\d*[a-z]?", i) for i in ids) else None
+
+
 def summarize_project(root):
     docs = {p.stem: clean(p.read_text(encoding="utf-8")) for p in root.glob("*.md")}
     primary = {"design", "hld"}.intersection(docs)
@@ -172,6 +187,9 @@ def summarize_project(root):
     pending_design = []
     pending_local = []
     pending_external = []
+    completed_local = set()
+    dependencies = {}
+    external_ids = []
     for name in ("design", "hld", "lld", "tasks"):
         if name not in docs:
             continue
@@ -196,8 +214,14 @@ def summarize_project(root):
                 if not is_ext:
                     local += 1
                     local_done += complete
+                    if complete:
+                        completed_local.add(num)
+                    else:
+                        dependencies[num] = dependency_block(body)
+                elif not complete:
+                    external_ids.append(num)
                 if not complete:
-                    entry = {"id": num.upper(), "title": title}
+                    entry = {"id": num, "title": title}
                     (pending_external if is_ext else pending_local).append(entry)
             elif not complete:
                 pending_design.append({"doc": f"{name}.md", "id": num, "title": title})
@@ -207,7 +231,24 @@ def summarize_project(root):
         progress[name] = stat
 
     errors, warnings = validate(root, quiet=True)
+    task_header = re.split(r"^#{2,3}\s+|^<a\s+id=", docs.get("tasks", ""), maxsplit=1, flags=re.M)[0]
+    fields = dict(ROW.findall(task_header))
+    enabled = (phase == "实施" and state == "进行中" and not errors and not pending_design
+               and fields.get("清单状态") == "已确认" and fields.get("确认依据与日期", "") not in ("", "无"))
+    ready, blocked = [], {}
+    for task, deps in dependencies.items():
+        if not enabled:
+            blocked[task] = "项目或清单未满足派活条件"
+        elif deps is None:
+            blocked[task] = "需人工核对依赖"
+        elif not set(deps) <= completed_local:
+            blocked[task] = "未完成或无效的本地依赖: " + ", ".join(sorted(set(deps) - completed_local))
+        else:
+            ready.append(task)
     result = {
+        "ready": ready,
+        "blocked": blocked,
+        "external": external_ids,
         "directory": root.name,
         "mode": "lightweight" if main == "design" else "full",
         "primary": f"{main}.md",
