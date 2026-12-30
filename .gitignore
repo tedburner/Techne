@@ -10,6 +10,7 @@ __pycache__/
 
 # Local agent / tool temp files
 .zcode/
+.workbuddy/
 .translate-work/
 
 # Local skill packages & scratch exports

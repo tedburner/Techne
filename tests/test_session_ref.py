@@ -1401,5 +1401,44 @@ class TestSessionRefRegression(SessionRefTestBase):
                 self.assertEqual(sr._parse_when(str(day.date()), True), int((day+timedelta(days=1)).timestamp()*1000)-1)
 
 
+    def test_hook_unquoted_space_title_disambiguation(self):
+        self.add("s1", "对 032-v0.2.0-version-design.md 技术方案进行评审，可以参考开源服务", "body-review")
+        self.add("s2", "对 032-v0.2.0-version-design.md 实施验收记录", "body-accept")
+        self.add("s3", "对当前项目新增的 session-ref 功能进行全面审查", "body-other")
+        self.sync()
+        # 1. Unquoted title with spaces uniquely recovered by trailing text
+        raw = self.hook(
+            "@claude:对 032-v0.2.0-version-design.md 技术方案进行评审，完成未完成的",
+            client="antigravity",
+        )
+        msg = json.loads(raw)["injectSteps"][0]["ephemeralMessage"]
+        self.assertIn('key="claude-code:s1"', msg)
+        self.assertIn("body-review", msg)
+        # 2. Tied prefix stays ambiguous, narrows candidates, and emits strict selection guidance
+        raw = self.hook(
+            "@claude:对 032-v0.2.0-version-design.md 看看",
+            client="antigravity",
+        )
+        msg = json.loads(raw)["injectSteps"][0]["ephemeralMessage"]
+        self.assertIn("命中多个候选", msg)
+        self.assertIn("不要自行猜测", msg)
+        self.assertIn("claude-code:s1", msg)
+        self.assertIn("claude-code:s2", msg)
+        self.assertNotIn("claude-code:s3", msg)
+        # 3. Unrelated trailing text keeps full ambiguity without guessing
+        raw = self.hook("@claude:对 随便聊聊", client="antigravity")
+        msg = json.loads(raw)["injectSteps"][0]["ephemeralMessage"]
+        self.assertIn("命中多个候选", msg)
+        self.assertIn("claude-code:s3", msg)
+        # 4. Explicitly quoted short title does not extend beyond quotes
+        raw = self.hook(
+            '@"claude:对" 032-v0.2.0-version-design.md 技术方案进行评审',
+            client="antigravity",
+        )
+        msg = json.loads(raw)["injectSteps"][0]["ephemeralMessage"]
+        self.assertIn("命中多个候选", msg)
+        self.assertNotIn("body-review", msg)
+
+
 if __name__ == "__main__":
     unittest.main()

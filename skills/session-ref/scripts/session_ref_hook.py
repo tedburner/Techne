@@ -88,11 +88,18 @@ def _extract_cwd(payload: dict) -> str:
     return os.getcwd()
 
 
-def extract_refs(prompt: str, limit: int = 3) -> List[str]:
-    """Extract `@alias:title` references from a user prompt (order preserved)."""
-    out: List[str] = []
-    seen = set()
-    for m in _REF_RE.finditer(prompt or ""):
+def _extract_ref_specs(prompt: str, limit: int = 3) -> List[tuple]:
+    """Extract `(ref, extended_tail)` pairs from a user prompt (order preserved).
+
+    For quoted `@"alias:title"` references, `extended_tail` is empty because the
+    user explicitly delimited the title. For unquoted `@alias:token`, it holds
+    the rest of the line up to the next `@alias:` reference (capped at 200 chars)
+    so ambiguous space-truncated titles can be disambiguated against the index.
+    """
+    text = prompt or ""
+    matches = list(_REF_RE.finditer(text))
+    valid = []
+    for m in matches:
         alias = (m.group(1) or m.group(3) or "").strip().lower()
         title = (m.group(2) or m.group(4) or "").strip()
         keys = sr.source_keys_for(alias)
@@ -105,15 +112,33 @@ def extract_refs(prompt: str, limit: int = 3) -> List[str]:
             title = title[:-1].rstrip()
         if not title:
             continue
+        valid.append((m, alias, title))
+
+    out: List[tuple] = []
+    seen = set()
+    for idx, (m, alias, title) in enumerate(valid):
         ref = "%s:%s" % (alias, title)
         low = ref.lower()
         if low in seen:
             continue
         seen.add(low)
-        out.append(ref)
+        tail = ""
+        if not m.group(2):
+            start = m.start(4)
+            end = valid[idx + 1][0].start() if idx + 1 < len(valid) else len(text)
+            nl = text.find("\n", start, end)
+            if nl != -1:
+                end = nl
+            tail = text[start:min(end, start + 200)].strip()
+        out.append((ref, tail))
         if len(out) >= limit:
             break
     return out
+
+
+def extract_refs(prompt: str, limit: int = 3) -> List[str]:
+    """Extract `@alias:title` references from a user prompt (order preserved)."""
+    return [ref for ref, _ in _extract_ref_specs(prompt, limit=limit)]
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +188,12 @@ def _schedule_full_sync(store: "sr.Store") -> bool:
         return False
 
 
+def _fmt_candidate_line(row: dict) -> str:
+    proj = row.get("project_path") or "未标注项目"
+    updated = ad.fmt_time(row.get("updated_at")) or "时间未知"
+    return "- %s（key: `%s`，%s，%s）" % (sr.hook_ref(row), row.get("key", ""), proj, updated)
+
+
 def _fmt_ref_note(res: dict) -> str:
     ref = res.get("ref") or ""
     if res.get("status") == "deleted":
@@ -171,9 +202,16 @@ def _fmt_ref_note(res: dict) -> str:
             ref, ad.fmt_time(t.get("deleted_at")) or "时间未知")
     sug = res.get("candidates") or []
     if sug:
-        cands = "；".join(sr.hook_ref(r) for r in sug[:5])
         if res["status"] == "ambiguous":
-            return "[session-ref] 引用 @%s 命中多个候选，请先确认标题或完整 key：%s。" % (ref, cands)
+            lines = "\n".join(_fmt_candidate_line(r) for r in sug[:5])
+            return (
+                "[session-ref] 引用 @%s 命中多个候选，尚未读取正文。\n"
+                "不要自行猜测、二次搜索替用户拍板或直接继续执行依赖该会话的任务；"
+                "请先用宿主选择器（如 ask_question / AskUserQuestion / request_user_input，"
+                "无选择器时用编号列表）向用户展示以下候选，待用户确认后再按完整 key 读取：\n%s"
+                % (ref, lines)
+            )
+        cands = "；".join(sr.hook_ref(r) for r in sug[:5])
         if any(r.get("_fuzzy_score") for r in sug):
             return ("[session-ref] 未找到会话引用 @%s（标题索引无匹配）。你是不是想找：%s。"
                     "可先用 `session_ref.py search <关键词>` 确认标题。" % (ref, cands))
@@ -217,7 +255,10 @@ def _context_part(store, ref, res):
 def build_context(store: "sr.Store", refs: List[str], results: List[dict], max_chars: int) -> str:
     parts = [_context_part(store, ref, res) for ref, res in zip(refs, results)]
     now = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
-    intro = "用户引用了历史会话（%s），请标注来源与 key。\n\n" % now
+    if any(r.get("status") == "ok" for r in results):
+        intro = "用户引用了历史会话（%s），请标注来源与 key。\n\n" % now
+    else:
+        intro = "用户引用了历史会话（%s），尚未唯一确定，请先向用户确认：\n\n" % now
     # Reserve every delimiter before giving any space to a message. Drop whole
     # trailing references if even the minimum usable body would not fit.
     for count in range(len(parts), 0, -1):
@@ -331,7 +372,9 @@ def run_hook(args) -> int:
         return 0
 
     prompt = _extract_prompt(client, payload)
-    refs = extract_refs(prompt)
+    specs = _extract_ref_specs(prompt)
+    refs = [ref for ref, _ in specs]
+    tails = [tail for _, tail in specs]
     conv = str(payload.get("conversationId") or payload.get("session_id") or "")
     turn = payload.get("turnId") or payload.get("userMessageId") or payload.get("turn_id")
     dedup = client == "antigravity" and bool(conv)
@@ -349,7 +392,7 @@ def run_hook(args) -> int:
 
     emitted = False
     try:
-        context = _resolve_context(refs, ttl, max_chars)
+        context = _resolve_context(refs, ttl, max_chars, tails=tails)
         _emit(client, event, context)
         sys.stdout.flush()
         emitted = True
@@ -359,7 +402,19 @@ def run_hook(args) -> int:
     return 0
 
 
-def _resolve_context(refs, ttl, max_chars):
+def _refine_ambiguous(store, ref: str, res: dict, tail: str) -> dict:
+    if res.get("status") != "ambiguous" or not tail:
+        return res
+    _, sources, query = sr.parse_ref(ref)
+    winner, narrowed = sr.disambiguate_prefix(store, sources, query, tail)
+    if winner is not None:
+        return dict(res, status="ok", row=winner, candidates=[winner], multiple=False)
+    if narrowed:
+        return dict(res, candidates=narrowed)
+    return res
+
+
+def _resolve_context(refs, ttl, max_chars, tails=None):
     store = sr.Store()
     try:
         did_sync = _sync_if_stale(store, ttl=ttl, force_if_empty=True)
@@ -369,6 +424,9 @@ def _resolve_context(refs, ttl, max_chars):
             if missing:
                 sr.refresh_references(store, missing)
                 results = [sr.resolve_ref(store, ref) for ref in refs]
+        if tails:
+            results = [_refine_ambiguous(store, ref, r, tail)
+                       for ref, r, tail in zip(refs, results, tails)]
         context = build_context(store, refs, results, max_chars)
         _schedule_full_sync(store)
     finally:

@@ -23,9 +23,9 @@ if str(SCRIPT_DIR) not in sys.path:
 import session_ref_adapters as ad  # noqa: E402
 
 from session_ref_search import (
-    AGENT_ALIASES, SOURCE_ALIASES, agent_alias, clean_title, expand_source_filters, format_ref,
-    fuzzy_score, hook_ref, parse_ref, resolve_ref, search_sessions, source_keys_for,
-    split_agent_query, suggest_sessions, _fold, _like_escape,
+    AGENT_ALIASES, SOURCE_ALIASES, agent_alias, clean_title, disambiguate_prefix,
+    expand_source_filters, format_ref, fuzzy_score, hook_ref, parse_ref, resolve_ref,
+    search_sessions, source_keys_for, split_agent_query, suggest_sessions, _fold, _like_escape,
 )
 from session_ref_store import SCHEMA_VERSION, Store, ref_home
 from session_ref_sync import (

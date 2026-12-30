@@ -260,6 +260,52 @@ def _title_matches(store, sources, query):
     return matches
 
 
+def _common_prefix_len(a: str, b: str) -> int:
+    n = min(len(a), len(b))
+    i = 0
+    while i < n and a[i] == b[i]:
+        i += 1
+    return i
+
+
+def disambiguate_prefix(store: "Store", sources: Optional[Sequence[str]],
+                        query: str, extended_text: str) -> Tuple[Optional[dict], List[dict]]:
+    """Disambiguate an unquoted `@alias:word ...` reference using trailing text.
+
+    When an unquoted title contains spaces (e.g. `@codex:对 032-v0.2.0 ...`),
+    initial token extraction only captures the first word and may return
+    `ambiguous`. Comparing the folded trailing text against candidate titles
+    recovers the intended session when one candidate has a strictly longer
+    prefix match than all others.
+
+    Returns (winner_row_or_None, narrowed_candidates).
+    """
+    q_fold = _fold(query)
+    ext_fold = _fold(extended_text)
+    if not q_fold or len(ext_fold) <= len(q_fold):
+        return None, []
+    cands = _title_matches(store, sources, query)
+    if len(cands) <= 1:
+        return None, []
+    scored: List[Tuple[int, int, dict]] = []
+    for row in cands:
+        t_raw = clean_title(row.get("title") or "").rstrip("….")
+        t_fold = _fold(t_raw)
+        if not t_fold:
+            continue
+        lcp = _common_prefix_len(ext_fold, t_fold)
+        if lcp > len(q_fold) and (lcp >= len(q_fold) + 2 or lcp == len(t_fold)):
+            scored.append((lcp, row.get("updated_at") or 0, row))
+    if not scored:
+        return None, []
+    scored.sort(key=lambda item: (-item[0], -item[1]))
+    best_lcp = scored[0][0]
+    tied = [item[2] for item in scored if item[0] == best_lcp]
+    if len(tied) == 1:
+        return tied[0], tied
+    return None, tied[:5]
+
+
 def _filtered_rows(store, sources=None, project="", since=None, until=None,
                    include_archived=False, include_subagents=False, terms=None):
     if sources is not None and not sources:
