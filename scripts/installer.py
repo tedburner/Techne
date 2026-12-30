@@ -9,7 +9,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from harness import CLIENTS, Harness
-from install_plan import MANIFEST, VERSION, Plan, available
+from install_plan import MANIFEST, VERSION, Plan, available, rule_name
 
 
 class Arguments(argparse.ArgumentParser):
@@ -81,9 +81,10 @@ def configure(args, available_clients, detected, skills, rules):
 
 def build_plan(args, plan, targets, skills, rules):
     filtered = any(v is not None for v in (args.skills, args.rules, args.hooks))
+    requested_rules = [rule_name(n) for n in args.rules] if args.rules is not None else None
     if args.mode == "install":
         chosen_skills = select(args.skills if filtered else ["all"], skills, "技能")
-        chosen_rules = select(args.rules, rules, "规则")
+        chosen_rules = select(requested_rules, rules, "规则")
         chosen_hooks = select(clients(args.hooks), targets, "Hook 客户端")
         for client in targets.values():
             for name in chosen_skills:
@@ -96,10 +97,10 @@ def build_plan(args, plan, targets, skills, rules):
 
     entries = [key.split("/") for key in plan.original]
     known_skills = sorted(set(skills) | {n for _, kind, n in entries if kind == "skill"})
-    known_rules = sorted(set(rules) | {n for _, kind, n in entries if kind == "rule"})
+    known_rules = sorted(set(rules) | {rule_name(n) for _, kind, n in entries if kind == "rule"})
     scopes = {
         "skill": select(args.skills, known_skills, "技能"),
-        "rule": select(args.rules, known_rules, "规则"),
+        "rule": select(requested_rules, known_rules, "规则"),
         "hook": select(clients(args.hooks), targets, "Hook 客户端"),
     }
     # Remove appended rule blocks from the end so the first block can also
@@ -109,7 +110,8 @@ def build_plan(args, plan, targets, skills, rules):
     for client, kind, name in entries:
         if client not in targets:
             continue
-        selected = (client if kind == "hook" else name) in scopes[kind]
+        target = rule_name(name) if kind == "rule" else name
+        selected = (client if kind == "hook" else target) in scopes[kind]
         if args.mode == "uninstall" and kind == "hook" and name in scopes["skill"]:
             # Installing a private copy later does not retarget an existing shared hook.
             skill = plan.original.get(f"{client}/skill/{name}")
@@ -117,7 +119,7 @@ def build_plan(args, plan, targets, skills, rules):
             if skill and script == Path(skill["path"]) / "scripts/session_ref.py":
                 selected = True
         if not filtered or selected:
-            plan.manage(targets[client], kind, name, args.mode)
+            plan.manage(targets[client], kind, target if args.mode == "update" else name, args.mode)
 
 
 def show(result, as_json):
@@ -131,6 +133,8 @@ def show(result, as_json):
         print("可选技能", ", ".join(result["skills"]))
         print("可选规则", ", ".join(result["rules"]))
     for action in result.get("actions", []):
+        if "previous_item" in action:
+            print("    旧规则", action["previous_item"], action["previous_path"])
         print(f"  {action['action']:10} {action['item']} → {action['path']}",
               action.get("version") or "", action.get("reason", ""))
         if "script" in action:

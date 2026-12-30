@@ -24,6 +24,8 @@ class Distribution(unittest.TestCase):
         self.assertIn("plugin.json", rels)
         self.assertIn("skills/RESOLVER.md", rels)
         self.assertIn("rules/anti-patterns.md", rels)
+        self.assertIn("rules/skill-routing.md", rels)
+        self.assertNotIn("rules/my-skills-routing.md", rels)
         for name in ("skills/s3-upload/config.json", "skills/s3-upload/.venv/bin/python",
                      "skills/example/.env", "skills/example/__pycache__/test.pyc"):
             self.assertTrue(package_skills["is_excluded"](name))
@@ -62,3 +64,26 @@ class Distribution(unittest.TestCase):
             codex_agents = (Path(tmp) / ".codex/AGENTS.md").read_text(encoding="utf-8")
             self.assertEqual(codex_agents.count("<!-- my-skills:rule:anti-patterns:start -->"), 1)
             self.assertEqual(codex_agents.count("<!-- my-skills:rule:anti-patterns:end -->"), 1)
+
+            # Recreate the 09620fa standalone rule and the extra newline added by setup-rule.sh.
+            source = (ROOT / "rules/skill-routing.md").read_text(encoding="utf-8")
+            legacy = (ROOT / "tests/fixtures/routing-09620fa.txt").read_text(encoding="utf-8")
+            agents = Path(tmp) / ".codex/AGENTS.md"
+            agents.write_bytes((codex_agents + "<!-- my-skills:rule:my-skills-routing:start -->\n"
+                                + legacy + "\n<!-- my-skills:rule:my-skills-routing:end -->\ntail\n").encode())
+            old = Path(tmp) / ".claude/rules/my-skills-routing.md"
+            old.write_bytes(b"edited")
+            cmd = [bash, str(script), "my-skills-routing", "claude-code"]
+            self.assertNotEqual(subprocess.run(cmd, env=env, capture_output=True).returncode, 0)
+            self.assertEqual(old.read_bytes(), b"edited")
+            old.write_bytes(legacy.replace("\n", "\r\n").encode())
+            for args in (cmd, [bash, str(script), "skill-routing", "codex"]):
+                proc = subprocess.run(args, env=env, capture_output=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(old.exists())
+            self.assertEqual(old.with_name("skill-routing.md").read_text(encoding="utf-8"), source)
+            updated = agents.read_text(encoding="utf-8")
+            self.assertNotIn("my-skills-routing", updated)
+            self.assertIn(source, updated)
+            self.assertTrue(updated.startswith(codex_agents))
+            self.assertTrue(updated.endswith("<!-- my-skills:rule:skill-routing:end -->\ntail\n"))

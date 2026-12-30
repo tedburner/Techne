@@ -10,12 +10,18 @@ import re
 import stat
 import tempfile
 
-from harness import CLIENTS, ROOT, digest, edit_block, edit_hooks, encode
+from harness import CLIENTS, ROOT, block_markers, digest, edit_block, edit_hooks, encode
 from package_skills import is_excluded
 
 VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 MANIFEST = Path.home() / ".techne/manifest.json"
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+OLD_ROUTING = "my-skills-routing"
+ROUTING = "skill-routing"
+
+
+def rule_name(name):
+    return ROUTING if name == OLD_ROUTING else name
 
 
 def read(path):
@@ -155,11 +161,33 @@ class Plan:
             raise ValueError("Hook 脚本路径含命令解释器特殊字符")
         return script
 
-    @staticmethod
-    def _rule(client, name, old, prior, mode):
-        source = (ROOT / "rules" / (name + ".md")).read_bytes() if mode in ("install", "update") else None
+    def _check_routing(self, client, old, prior, legacy):
+        """Protect both names, including untracked installations of the old rule."""
+        previous = client.rule_path(OLD_ROUTING)
+        if legacy and (prior or legacy["path"] != str(previous)):
+            raise ValueError("新旧路由规则记录并存或旧规则路径已变化")
         if client.name == "codex":
-            return edit_block(old, name, source, prior)
+            if not legacy and any(marker in (old or b"") for marker in block_markers(OLD_ROUTING)):
+                raise ValueError(f"已有未托管规则 {OLD_ROUTING}")
+            return
+        check_path(previous, client.config)
+        self.paths[previous] = client.config
+        previous_data = self.get(previous)
+        if not legacy:
+            if previous_data is not None:
+                raise ValueError(f"已有未托管规则 {previous}")
+            return
+        if previous_data is None or digest(previous_data) != legacy["hash"]:
+            raise ValueError(f"旧规则已修改或缺失 {previous}")
+        if old is not None:
+            raise ValueError(f"新规则文件已存在 {ROUTING}")
+
+    def _rule(self, client, name, old, prior, mode, legacy):
+        source = (ROOT / "rules" / (name + ".md")).read_bytes() if mode in ("install", "update") else None
+        if name == ROUTING and source is not None:
+            self._check_routing(client, old, prior, legacy)
+        if client.name == "codex":
+            return edit_block(old, name, source, legacy or prior, previous_name=OLD_ROUTING if legacy else None)
         if prior and digest(old) != prior["hash"]:
             raise ValueError("规则文件已修改或缺失")
         if old is not None and not prior:
@@ -169,7 +197,11 @@ class Plan:
     def manage(self, client, kind, name, mode):
         key = f"{client.name}/{kind}/{name}"
         prior = self.original.get(key)
-        if not prior and mode != "install":
+        legacy_key = f"{client.name}/rule/{OLD_ROUTING}"
+        legacy = None
+        if kind == "rule" and name == ROUTING and mode in ("install", "update"):
+            legacy = self.original.get(legacy_key)
+        if not prior and mode != "install" and not legacy:
             return
         if kind == "skill":
             path = client.skills / name
@@ -177,7 +209,9 @@ class Plan:
             path = client.rule_path(name)
         else:
             path = client.hook
-        action = dict(item=key, path=str(path), version=prior.get("version") if prior else None)
+        action = dict(item=key, path=str(path), version=(legacy or prior or {}).get("version"))
+        if legacy:
+            action.update(previous_item=legacy_key, previous_path=legacy["path"])
         self.actions.append(action)
         try:
             if prior and str(path) != prior["path"]:
@@ -198,7 +232,7 @@ class Plan:
                     if not removing:
                         action["script"] = str(script)
                 else:
-                    new, entry = self._rule(client, name, old, prior, mode)
+                    new, entry = self._rule(client, name, old, prior, mode, legacy)
                 if not status and old != new:
                     self.after[path] = new
             if status:
@@ -208,8 +242,15 @@ class Plan:
                 action["action"] = "remove"
             else:
                 entry.update(path=str(path), version=VERSION)
+                if legacy:
+                    if client.name != "codex":
+                        self.after[client.rule_path(OLD_ROUTING)] = None
+                    # Preserve block order for reverse-order uninstall in AGENTS.md.
+                    self.items = {key if k == legacy_key else k: v for k, v in self.items.items()}
+                    action["action"] = "migrate"
+                else:
+                    action["action"] = "install" if not prior else ("keep" if entry == prior else "update")
                 self.items[key] = entry
-                action["action"] = "install" if not prior else ("keep" if entry == prior else "update")
         except (ValueError, OSError, KeyError, TypeError) as exc:
             self.blocked = True
             action.update(action="modified" if mode == "status" else "conflict", reason=str(exc))

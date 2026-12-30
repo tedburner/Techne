@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# Idempotently install a my-skills rule into Claude Code, Antigravity, or Codex.
+# Install a standalone Techne rule into Claude Code, Antigravity, or Codex.
 #
 # Usage:
 #   scripts/setup-rule.sh <rule-name> [claude-code|antigravity|codex]
 #
 # Examples:
 #   scripts/setup-rule.sh anti-patterns claude-code
-#   scripts/setup-rule.sh my-skills-routing antigravity
+#   scripts/setup-rule.sh skill-routing antigravity
 #   scripts/setup-rule.sh anti-patterns codex
 set -euo pipefail
 
 RULE="${1:-}"
 TARGET="${2:-claude-code}"
+LEGACY=my-skills-routing
+if [ "$RULE" = "$LEGACY" ]; then RULE=skill-routing; fi
 MY_SKILLS_REF="${MY_SKILLS_REF:-main}"
 REPO_RAW="https://raw.githubusercontent.com/tedburner/techne/${MY_SKILLS_REF}/rules/${RULE}.md"
 
@@ -35,6 +37,12 @@ case "$TARGET" in
     ;;
 esac
 
+if [ "$RULE" = skill-routing ] && [ -f "$HOME/.techne/manifest.json" ] &&
+   grep -Eq "\"${TARGET%-code}/rule/(my-skills-routing|skill-routing)\"" "$HOME/.techne/manifest.json"; then
+  echo "Use the Techne installer to update managed rules: --update --rules skill-routing" >&2
+  exit 1
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOCAL_RULE="${SCRIPT_DIR}/../rules/${RULE}.md"
 
@@ -57,12 +65,36 @@ else
   fi
 fi
 
+# Standalone installs have no manifest. Match the two shipped LF-normalized
+# versions (0d46ae1 and 09620fa) before retiring any legacy content.
+verify_legacy() {
+  local checksum
+  local -a hash=(sha256sum)
+  if ! command -v sha256sum >/dev/null; then hash=(shasum -a 256); fi
+  checksum=$(awk '{ sub(/\r$/, ""); print }' | "${hash[@]}")
+  case "${checksum%% *}" in
+    098023687331ceccd7fa97414349dbe7d3cda87a49274fde8eb9402837374831|\
+    50e66ab75bea22462c2da298c36b5f3e6013350bc66654ddb5b09f5d4f5da606) ;;
+    *) echo "Legacy routing rule differs from the original. No migration performed." >&2; return 1 ;;
+  esac
+}
+
 install_file_rule() {
   local dest="$1"
+  local old="${dest%/*}/$LEGACY.md" migrate=no
+  if [ "$RULE" = skill-routing ] && { [ -e "$old" ] || [ -L "$old" ]; }; then
+    if [ -L "$old" ] || [ ! -f "$old" ] || [ -e "$dest" ] || [ -L "$dest" ]; then
+      echo "Cannot migrate $old safely. Check both rule paths." >&2
+      return 1
+    fi
+    verify_legacy < "$old"
+    migrate=yes
+  fi
   mkdir -p "$(dirname "$dest")"
   local tmp="${dest}.tmp.$$"
   cp "$STAGED" "$tmp"
   mv "$tmp" "$dest"
+  if [ "$migrate" = yes ]; then rm "$old"; fi
   echo "[OK] Installed rule '${RULE}' -> ${dest}"
 }
 
@@ -74,6 +106,32 @@ install_codex_block() {
   local start_marker="<!-- my-skills:rule:${RULE}:start -->"
   local end_marker="<!-- my-skills:rule:${RULE}:end -->"
   local tmp="${dest}.tmp.$$"
+
+  if [ "$RULE" = skill-routing ] && grep -Fq "my-skills:rule:$LEGACY:" "$dest"; then
+    local left="<!-- my-skills:rule:$LEGACY:start -->"
+    local right="<!-- my-skills:rule:$LEGACY:end -->"
+    if [ -L "$dest" ] || grep -Fq "my-skills:rule:$RULE:" "$dest"; then
+      echo "Cannot migrate routing block safely in $dest." >&2
+      return 1
+    fi
+    # The old script inserted one blank line before the end marker.
+    awk -v s="$left" -v e="$right" '
+      { sub(/\r$/, "") }
+      $0 == s { if (seen++) exit 1; inside = 1; next }
+      $0 == e { if (!inside || last != "") exit 1; inside = 0; next }
+      inside { if (lines++) print last; last = $0 }
+      END { if (!seen || inside) exit 1 }
+    ' "$dest" | verify_legacy
+    awk -v s="$left" -v e="$right" -v ns="$start_marker" -v ne="$end_marker" -v src="$STAGED" '
+      { line = $0; sub(/\r$/, "", line) }
+      line == s { skip = 1; print ns; while ((getline row < src) > 0) print row; print ne; next }
+      line == e { skip = 0; next }
+      !skip { print }
+    ' "$dest" > "$tmp"
+    mv "$tmp" "$dest"
+    echo "[OK] Migrated $LEGACY to $RULE in $dest"
+    return
+  fi
 
   awk -v s="$start_marker" -v e="$end_marker" '
     $0 == s { skip = 1; next }

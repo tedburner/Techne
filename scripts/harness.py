@@ -46,19 +46,25 @@ class Harness:
         return self.rules if self.name == "codex" else self.rules / (name + ".md")
 
 
-def edit_block(data, name, source, record):
+def block_markers(name):
+    return (f"<!-- my-skills:rule:{name}:start -->".encode(),
+            f"<!-- my-skills:rule:{name}:end -->".encode())
+
+
+def edit_block(data, name, source, record, *, previous_name=None):
     """Track only a single rule block, preserving unrelated bytes and line endings."""
     text = data or b""
-    start = f"<!-- my-skills:rule:{name}:start -->".encode()
-    end = f"<!-- my-skills:rule:{name}:end -->".encode()
-    if not record and (start in text or end in text):
+    start, end = block_markers(name)
+    if (not record or previous_name) and (start in text or end in text):
         raise ValueError(f"已有未托管规则 {name}")
     if record:
-        if text.count(start) != 1 or text.count(end) != 1:
-            raise ValueError(f"规则标记缺失或重复 {name}")
-        i, j = text.index(start), text.index(end) + len(end)
+        current = previous_name or name
+        left, right = block_markers(current)
+        if text.count(left) != 1 or text.count(right) != 1:
+            raise ValueError(f"规则标记缺失或重复 {current}")
+        i, j = text.index(left), text.index(right) + len(right)
         if i >= j or digest(text[i:j]) != record["hash"]:
-            raise ValueError(f"规则已修改 {name}")
+            raise ValueError(f"规则已修改 {current}")
         if source is None:
             prefix = record.get("prefix", "").encode()
             if text[j:].startswith(b"\r\n"):

@@ -191,6 +191,76 @@ with patch.object(sys.stdin, "isatty", return_value=True):
         self.cli("--harness", "codex", "--rules", "--uninstall", apply=True)
         self.assertEqual(agents.read_bytes(), original)
 
+    def legacy_routing(self):
+        """Seed a pre-rename manifest, including a Codex block between user text."""
+        items = {}
+        for client, directory in (("claude", ".claude/rules"), ("antigravity", ".gemini/config/rules"),
+                                  ("codex", ".codex")):
+            folder = self.home / directory
+            folder.mkdir(parents=True)
+            data = b"# My Skills Routing\n"
+            path = folder / "my-skills-routing.md"
+            if client == "codex":
+                path = folder / "AGENTS.md"
+                data = (b"<!-- my-skills:rule:my-skills-routing:start -->\r\n# My Skills Routing\r\n"
+                        b"<!-- my-skills:rule:my-skills-routing:end -->")
+                path.write_bytes(b"before\r\n" + data + b"\r\nafter")
+            else:
+                path.write_bytes(data)
+            items[f"{client}/rule/my-skills-routing"] = dict(
+                path=str(path), version="1.0.0", hash=hashlib.sha256(data).hexdigest())
+        self.manifest.parent.mkdir()
+        self.manifest.write_bytes(json.dumps(dict(format=1, items=items)).encode())
+
+    def test_routing_rename_roundtrip(self):
+        self.legacy_routing()
+        original = self.manifest.read_bytes()
+        args = ["--update", "--rules", "skill-routing"]
+        preview = self.cli(*args, "--dry-run")
+        self.assertEqual([a["action"] for a in preview["actions"]], ["migrate"] * 3)
+        self.assertEqual(len(self.cli("--status", "--rules", "skill-routing")["actions"]), 3)
+        self.assertEqual(self.manifest.read_bytes(), original)
+        self.cli("--harness", "codex", "--rules", "my-skills-routing", "skill-routing", apply=True)
+        self.assertEqual(len(self.cli("--status", "--rules", "my-skills-routing")["actions"]), 3)
+        result = self.cli("--update", apply=True)
+        self.assertEqual([a["action"] for a in result["actions"]], ["migrate", "migrate", "keep"])
+        source = (ROOT / "rules/skill-routing.md").read_bytes()
+        for base in (self.home / ".claude/rules", self.home / ".gemini/config/rules"):
+            self.assertFalse((base / "my-skills-routing.md").exists())
+            self.assertEqual((base / "skill-routing.md").read_bytes(), source)
+        agents = self.codex / "AGENTS.md"
+        content = agents.read_bytes()
+        self.assertTrue(content.startswith(b"before\r\n<!-- my-skills:rule:skill-routing:start -->\r\n"))
+        self.assertTrue(content.endswith(b"<!-- my-skills:rule:skill-routing:end -->\r\nafter"))
+        self.assertNotIn(b"my-skills-routing", content + self.manifest.read_bytes())
+        self.assertEqual([a["action"] for a in self.cli(*args, apply=True)["actions"]], ["keep"] * 3)
+        self.cli("--uninstall", "--rules", "my-skills-routing", apply=True)
+        self.assertEqual(agents.read_bytes(), b"before\r\nafter")
+        self.assertFalse(self.cli("--status")["actions"])
+
+    def test_routing_rename_conflicts_block_entire_batch(self):
+        self.legacy_routing()
+        old = self.home / ".claude/rules/my-skills-routing.md"
+        new = old.with_name("skill-routing.md")
+        agents = self.codex / "AGENTS.md"
+        original = self.manifest.read_bytes()
+        for path, extra in ((new, b"unmanaged"), (old, b"custom"),
+                            (agents, b"<!-- my-skills:rule:skill-routing:start -->")):
+            before = path.read_bytes() if path.exists() else None
+            path.write_bytes((before or b"") + extra)
+            self.cli("--update", "--rules", "my-skills-routing", apply=True, code=1)
+            self.assertEqual(self.manifest.read_bytes(), original)
+            self.assertEqual(path.read_bytes(), (before or b"") + extra)
+            self.assertTrue((self.home / ".gemini/config/rules/my-skills-routing.md").exists())
+            if before is None:
+                path.unlink()
+            else:
+                path.write_bytes(before)
+        self.manifest.unlink()
+        self.cli("--harness", "claude", "codex", "--rules", "skill-routing", apply=True, code=1)
+        self.assertFalse(new.exists())
+        self.assertFalse(self.manifest.exists())
+
     def test_invalid_or_modified_hooks_block_changes(self):
         self.codex.mkdir()
         self.hooks.write_bytes(b"{")

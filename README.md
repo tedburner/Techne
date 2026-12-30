@@ -98,11 +98,16 @@ sh install.sh --status
 # 使用当前仓库或解压包的内容更新，先预览
 sh install.sh --update --dry-run
 
+# 仅迁移或更新已托管的技能路由规则，预览无冲突后将 --dry-run 换成 --yes
+python -B scripts/installer.py --update --rules skill-routing --dry-run
+
 # 仅卸载 Codex 下的 session-ref 和对应的托管 Hook
 sh uninstall.sh --harness codex --skills session-ref
 ```
 
 Windows 卸载用 `.\uninstall.ps1`。更新或卸载不指定范围时处理所有托管项目。安装记录保存在 `~/.techne/manifest.json`，包含版本、路径和文件校验值。手动安装的旧副本不会自动接管。卸载保留用户新增的文件、无关配置和会话索引。
+
+`my-skills-routing` 已更名为 `skill-routing`。旧参数仍可用。安装或更新这条规则时，安装器会自动迁移已托管的旧文件或 Codex 规则块。旧内容被修改或新旧名称冲突时，安装器会保留原状并提示冲突。
 
 如果 Antigravity 的 Hook 使用 Codex 的共享副本，卸载该副本前需要先处理依赖它的 Hook。可用 `sh uninstall.sh --harness antigravity --hooks --dry-run` 单独预览。仅卸载 Antigravity 的技能不会移除独立安装的共享 Hook。
 
@@ -161,11 +166,11 @@ python -B skills/session-ref/scripts/session_ref.py install-hooks --client codex
 
 ### 手动安装时可选的跨技能 Rules
 
-`rules/` 目录提供可选的常驻规则（[跨技能通用红线](rules/anti-patterns.md)、[路由提示](rules/my-skills-routing.md)），可通过幂等脚本安装到对应客户端：
+`rules/` 目录提供可选的常驻规则（[跨技能通用红线](rules/anti-patterns.md)、[技能路由](rules/skill-routing.md)）。通过旧版手动脚本安装的路由规则，重新运行下方脚本即可迁移。脚本使用 `sha256sum` 或 `shasum` 核对旧版原文，无法核对时保留旧规则。
 
 ```bash
 bash scripts/setup-rule.sh anti-patterns claude-code      # 或 antigravity / codex
-bash scripts/setup-rule.sh my-skills-routing antigravity  # 非 Claude 宿主推荐
+bash scripts/setup-rule.sh skill-routing antigravity     # 或 claude-code / codex
 ```
 
 ---

@@ -35,6 +35,10 @@ Codex CLI、桌面端 Codex 模式和 IDE 扩展共用一个安装目标。只�
 
 Agent 使用 `--json` 读取 `actions`。退出码 0 表示命令完成，`--status` 仍需检查是否有 `modified`。退出码 1 表示冲突或写入失败，2 表示参数、确认或输入错误。预览和状态输出不包含现有配置正文。
 
+### 技能路由规则改名
+
+`--rules skill-routing` 和旧参数 `--rules my-skills-routing` 选择同一条规则。安装或更新时，已托管的旧规则在预览里显示为 `migrate`，并列出 `previous_item` 和 `previous_path`。Claude Code 和 Antigravity 将旧文件替换为 `skill-routing.md`。Codex 在原位置替换规则块，保留 `my-skills:rule:` 前缀及块外内容。新记录与其他写入一起提交或回滚。`--status` 显示实际安装名，`--uninstall` 按当前记录直接移除，无需先迁移。
+
 ## 发布包校验
 
 发布者使用 `python -B scripts/package_skills.py` 生成 ZIP，另行提供版本号和可信的 SHA-256。使用者可从可信仓库运行以下入口，把占位符替换成发布者提供的值。
