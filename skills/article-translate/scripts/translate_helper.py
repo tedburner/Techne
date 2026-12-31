@@ -5,9 +5,10 @@ Subcommands:
   init    Initialize a temporary translation working directory with a safety marker.
   stats   Compute word/CJK counts, Markdown structure stats, route and delivery mode.
   split   Split a Markdown article at safe block boundaries into chunk-NN.src.md files.
-  next    Return the next untranslated chunk with minimal previous context and matched glossary.
-  merge   Concatenate optional frontmatter and chunk-NN.t2.md files in numeric order.
-  verify  Validate headings, code blocks, placeholders, URLs, paragraphs, and glossary.
+  next    Return the next untranslated chunk with bidirectional context and matched glossary.
+  impact  Validate translated chunks individually to pinpoint affected chunk-NN.t2.md files.
+  merge   Concatenate optional frontmatter and chunk-NN.t2.md files (optionally bilingual).
+  verify  Validate headings, code blocks, math, footnotes, placeholders, URLs, paragraphs, and glossary.
   cleanup Safely remove a verified temporary translation working directory.
 """
 from __future__ import annotations
@@ -15,9 +16,11 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
 
 MARKER_NAME = ".translate-work-marker"
 
@@ -25,6 +28,7 @@ FRONTMATTER_RE = re.compile(r"\A(---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z))", 
 FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 HEADING_RE = re.compile(r"^[ \t]*(#{1,6})[ \t]+\S")
 TABLE_LINE_RE = re.compile(r"^[ \t]*\|.*\|[ \t]*$")
+RAW_HTML_OPEN_RE = re.compile(r"^[ \t]*(?:(<!--)|<(pre|script|style)(?=[\s>/]|$))", re.I)
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 WORD_RE = re.compile(r"\b[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*\b")
 SENTENCE_SPLIT_RE = re.compile(r"[.!?。！？]+(?:\s|$)")
@@ -35,8 +39,52 @@ MD_LINK_URL_RE = re.compile(r"\]\((https?://[^)\s]+)\)")
 BARE_URL_RE = re.compile(r"(?<![(\w])(https?://[^\s<>)\"']+)")
 MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
 WIKI_IMAGE_RE = re.compile(r"!\[\[[^\]]+\]\]")
+DISPLAY_MATH_RE = re.compile(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$", re.S)
+INLINE_MATH_RE = re.compile(r"(?<!\\)(?<!\$)\$(?!\$)(?!\s)([^$\n]+?)(?<!\s)(?<!\\)\$(?!\$)")
+FOOTNOTE_DEF_RE = re.compile(r"^[ \t]*(\[\^[^\s\]]+\]):", re.M)
+FOOTNOTE_REF_RE = re.compile(r"(\[\^[^\s\]]+\])(?!:)")
 CHUNK_FILE_RE = re.compile(r"^chunk-(\d+)\.t2\.md$")
 SRC_CHUNK_FILE_RE = re.compile(r"^chunk-(\d+)\.src\.md$")
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Write UTF-8 text atomically via same-directory temp file and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
+def _raw_html_close_token(line: str) -> str | None:
+    """Return closing marker for a raw HTML block line, '' if closed on same line, or None."""
+    match = RAW_HTML_OPEN_RE.match(line)
+    if not match:
+        return None
+    if match.group(1):
+        return "" if "-->" in line[match.end():] else "-->"
+    tag = match.group(2).lower()
+    close_pat = f"</{tag}"
+    if close_pat in line[match.end():].lower():
+        return ""
+    return close_pat
 
 
 def split_frontmatter(text: str) -> tuple[str, str]:
@@ -47,6 +95,24 @@ def split_frontmatter(text: str) -> tuple[str, str]:
     return match.group(1), text[match.end():]
 
 
+def _is_likely_inline_math(inner: str) -> bool:
+    """Filter out currency pairs like '$10 and $20' from inline LaTeX math."""
+    stripped = inner.strip()
+    if not stripped:
+        return False
+    # Currency pair pattern: starts with digits/amount followed by prose words.
+    if re.match(r"^\d[\d,]*(?:\.\d+)?\s+[A-Za-z\u4e00-\u9fff]", stripped):
+        return False
+    # Pure prose sentence accidentally caught between two '$' signs.
+    if len(re.findall(r"[A-Za-z]{2,}", stripped)) >= 3 and not re.search(r"[\\^_=+\-*/<>()\[\]{}]", stripped):
+        return False
+    return True
+
+
+def _normalize_math(expr: str) -> str:
+    return re.sub(r"\s+", " ", expr.strip())
+
+
 def parse_markdown_structure(text: str) -> dict:
     """Split Markdown into prose lines and structural metadata without external deps."""
     _, body = split_frontmatter(text)
@@ -54,6 +120,7 @@ def parse_markdown_structure(text: str) -> dict:
     in_fence = False
     fence_char = ""
     fence_len = 0
+    raw_html_close: str | None = None
 
     headings: list[int] = []
     code_langs: list[str] = []
@@ -62,6 +129,11 @@ def parse_markdown_structure(text: str) -> dict:
     in_paragraph = False
 
     for line in lines:
+        if raw_html_close is not None:
+            if raw_html_close in line.lower():
+                raw_html_close = None
+            continue
+
         fence_match = FENCE_RE.match(line)
         if not in_fence and fence_match:
             in_fence = True
@@ -80,6 +152,13 @@ def parse_markdown_structure(text: str) -> dict:
                     in_fence = False
             continue
 
+        html_close = _raw_html_close_token(line)
+        if html_close is not None:
+            in_paragraph = False
+            if html_close:
+                raw_html_close = html_close
+            continue
+
         heading_match = HEADING_RE.match(line)
         if heading_match:
             headings.append(len(heading_match.group(1)))
@@ -96,24 +175,51 @@ def parse_markdown_structure(text: str) -> dict:
             in_paragraph = False
 
     prose_text = "\n".join(prose_lines)
-    # Strip inline code spans before counting placeholders, URLs, and images in prose.
+    # Strip inline code spans before counting math, footnotes, placeholders, URLs, and images in prose.
     prose_no_inline_code = re.sub(r"`[^`\n]+`", "", prose_text)
 
-    placeholders = Counter(PLACEHOLDER_RE.findall(prose_no_inline_code))
+    display_math = Counter()
+    def _collect_display(match: re.Match) -> str:
+        norm = _normalize_math(match.group(1))
+        if norm:
+            display_math[norm] += 1
+        return " "
+
+    prose_no_display_math = DISPLAY_MATH_RE.sub(_collect_display, prose_no_inline_code)
+
+    inline_math = Counter()
+    def _collect_inline(match: re.Match) -> str:
+        inner = match.group(1)
+        if _is_likely_inline_math(inner):
+            inline_math[_normalize_math(inner)] += 1
+            return " "
+        return match.group(0)
+
+    prose_no_math = INLINE_MATH_RE.sub(_collect_inline, prose_no_display_math)
+
+    footnote_defs = Counter(FOOTNOTE_DEF_RE.findall(prose_no_math))
+    prose_without_fn_defs = FOOTNOTE_DEF_RE.sub("", prose_no_math)
+    footnote_refs = Counter(FOOTNOTE_REF_RE.findall(prose_without_fn_defs))
+
+    placeholders = Counter(PLACEHOLDER_RE.findall(prose_no_math))
     urls = Counter()
-    for url in MD_LINK_URL_RE.findall(prose_no_inline_code):
+    for url in MD_LINK_URL_RE.findall(prose_no_math):
         urls[url.rstrip(".,;:")] += 1
-    prose_without_md_links = MD_LINK_URL_RE.sub("]()", prose_no_inline_code)
+    prose_without_md_links = MD_LINK_URL_RE.sub("]()", prose_no_math)
     for url in BARE_URL_RE.findall(prose_without_md_links):
         urls[url.rstrip(".,;:")] += 1
 
-    images = MD_IMAGE_RE.findall(prose_no_inline_code) + WIKI_IMAGE_RE.findall(prose_no_inline_code)
+    images = MD_IMAGE_RE.findall(prose_no_math) + WIKI_IMAGE_RE.findall(prose_no_math)
 
     return {
         "headings": headings,
         "code_langs": code_langs,
         "paragraph_count": paragraph_count,
         "prose_text": prose_text,
+        "display_math": display_math,
+        "inline_math": inline_math,
+        "footnote_defs": footnote_defs,
+        "footnote_refs": footnote_refs,
         "placeholders": placeholders,
         "urls": urls,
         "images": images,
@@ -124,11 +230,11 @@ def _block_counts(block: str) -> tuple[int, int]:
     return len(WORD_RE.findall(block)), len(CJK_RE.findall(block))
 
 
-def split_markdown_blocks(body: str) -> list[str]:
+def split_markdown_blocks(body: str, attach_headings: bool = True) -> list[str]:
     """Group Markdown body into indivisible blocks (code fences, tables, paragraphs).
 
-    Headings are merged with the immediately following block so a heading is never
-    orphaned at the end of a chunk.
+    When `attach_headings` is True, headings are merged with the immediately following
+    block so a heading is never orphaned at the end of a chunk.
     """
     lines = body.splitlines()
     raw_blocks: list[tuple[bool, str]] = []  # (is_heading, content)
@@ -136,6 +242,7 @@ def split_markdown_blocks(body: str) -> list[str]:
     in_fence = False
     fence_char = ""
     fence_len = 0
+    raw_html_close: str | None = None
     in_table = False
 
     def flush(is_heading: bool = False) -> None:
@@ -146,6 +253,13 @@ def split_markdown_blocks(body: str) -> list[str]:
             buf.clear()
 
     for line in lines:
+        if raw_html_close is not None:
+            buf.append(line)
+            if raw_html_close in line.lower():
+                raw_html_close = None
+                flush()
+            continue
+
         fence_match = FENCE_RE.match(line)
         if not in_fence and fence_match:
             flush()
@@ -164,6 +278,17 @@ def split_markdown_blocks(body: str) -> list[str]:
                 if fence_close[0] == fence_char and len(fence_close) >= fence_len and not rest:
                     in_fence = False
                     flush()
+            continue
+
+        html_close = _raw_html_close_token(line)
+        if html_close is not None:
+            flush()
+            in_table = False
+            buf.append(line)
+            if html_close:
+                raw_html_close = html_close
+            else:
+                flush()
             continue
 
         if TABLE_LINE_RE.match(line):
@@ -189,6 +314,9 @@ def split_markdown_blocks(body: str) -> list[str]:
         buf.append(line)
 
     flush()
+
+    if not attach_headings:
+        return [block for _, block in raw_blocks]
 
     # Attach each heading block to the following block so headings are never orphaned.
     grouped: list[str] = []
@@ -280,21 +408,31 @@ def parse_glossary(path: Path) -> list[dict]:
             continue
         if line.startswith(("- ", "* ")):
             line = line[2:].strip()
-        forbid_part = ""
-        if "|" in line:
-            line, forbid_part = line.split("|", 1)
-            line = line.strip()
-        sep = "→" if "→" in line else ("->" if "->" in line else None)
+        parts = [p.strip() for p in line.split("|")]
+        mapping_part = parts[0]
+        extra_parts = parts[1:]
+        sep = "→" if "→" in mapping_part else ("->" if "->" in mapping_part else None)
         if not sep:
             continue
-        src, dst = (part.strip().strip("`") for part in line.split(sep, 1))
+        src, dst = (part.strip().strip("`") for part in mapping_part.split(sep, 1))
         if not src or not dst:
             continue
+        aliases: list[str] = []
         forbidden: list[str] = []
-        if forbid_part:
-            forbid_clean = re.sub(r"^(?:禁用|forbid|avoid)\s*[:：]?\s*", "", forbid_part.strip(), flags=re.I)
-            forbidden = [item.strip().strip("`") for item in re.split(r"[,，、/]", forbid_clean) if item.strip()]
-        entries.append({"source": src, "target": dst, "forbidden": forbidden})
+        for seg in extra_parts:
+            if not seg:
+                continue
+            if re.match(r"^(?:别名|aliases?|aka)\s*[:：]", seg, flags=re.I):
+                clean = re.sub(r"^(?:别名|aliases?|aka)\s*[:：]\s*", "", seg, flags=re.I)
+                aliases.extend(
+                    item.strip().strip("`") for item in re.split(r"[,，、/]", clean) if item.strip()
+                )
+            else:
+                clean = re.sub(r"^(?:禁用|forbid|avoid)\s*[:：]?\s*", "", seg, flags=re.I)
+                forbidden.extend(
+                    item.strip().strip("`") for item in re.split(r"[,，、/]", clean) if item.strip()
+                )
+        entries.append({"source": src, "target": dst, "aliases": aliases, "forbidden": forbidden})
     return entries
 
 
@@ -303,6 +441,12 @@ def term_present(term: str, text: str) -> bool:
         pattern = r"(?<![A-Za-z0-9_])" + re.escape(term) + r"(?![A-Za-z0-9_])"
         return bool(re.search(pattern, text, flags=re.I))
     return term in text
+
+
+def entry_matches_source(entry: dict, text: str) -> bool:
+    if term_present(entry["source"], text):
+        return True
+    return any(term_present(alias, text) for alias in entry.get("aliases", []))
 
 
 def verify_translation(
@@ -359,6 +503,33 @@ def verify_translation(
                 f"URL missing or reduced in translation: {url} (source={count}, translated={dst_count})."
             )
 
+    for expr, count in src["display_math"].items():
+        dst_count = dst["display_math"].get(expr, 0)
+        if dst_count < count:
+            errors.append(
+                f"Display math formula missing or altered: $${expr}$$ (source={count}, translated={dst_count})."
+            )
+
+    for expr, count in src["inline_math"].items():
+        dst_count = dst["inline_math"].get(expr, 0)
+        if dst_count < count:
+            errors.append(
+                f"Inline math formula missing or altered: ${expr}$ (source={count}, translated={dst_count})."
+            )
+
+    if src["footnote_defs"] != dst["footnote_defs"]:
+        errors.append(
+            f"Footnote definition mismatch: source={dict(src['footnote_defs'])}, "
+            f"translated={dict(dst['footnote_defs'])}."
+        )
+
+    for fn_id, count in src["footnote_refs"].items():
+        dst_count = dst["footnote_refs"].get(fn_id, 0)
+        if dst_count < count:
+            errors.append(
+                f"Footnote reference missing or reduced: {fn_id} (source={count}, translated={dst_count})."
+            )
+
     src_p = src["paragraph_count"]
     dst_p = dst["paragraph_count"]
     if strict_paragraphs:
@@ -375,7 +546,7 @@ def verify_translation(
         for entry in glossary_entries:
             src_term = entry["source"]
             dst_term = entry["target"]
-            if term_present(src_term, src["prose_text"]):
+            if entry_matches_source(entry, src["prose_text"]):
                 if not term_present(dst_term, dst["prose_text"]):
                     errors.append(
                         f"Glossary term missing: '{src_term}' expected '{dst_term}' in translation."
@@ -411,7 +582,7 @@ def _ensure_work_dir(work_dir: Path) -> Path:
     resolved.mkdir(parents=True, exist_ok=True)
     marker = resolved / MARKER_NAME
     if not marker.exists():
-        marker.write_text("article-translate work directory\n", encoding="utf-8")
+        _atomic_write_text(marker, "article-translate work directory\n")
     return resolved
 
 
@@ -442,7 +613,7 @@ def cmd_split(args: argparse.Namespace) -> int:
     frontmatter, body = split_frontmatter(raw)
 
     if frontmatter:
-        (work_dir / "frontmatter.md").write_text(frontmatter, encoding="utf-8")
+        _atomic_write_text(work_dir / "frontmatter.md", frontmatter)
 
     blocks = split_markdown_blocks(body)
     chunks = pack_chunks(blocks, max_words=args.max_words, max_cjk=args.max_cjk)
@@ -455,13 +626,13 @@ def cmd_split(args: argparse.Namespace) -> int:
     width = max(2, len(str(len(chunks))))
     for idx, content in enumerate(chunks, start=1):
         fname = f"chunk-{idx:0{width}d}.src.md"
-        (work_dir / fname).write_text(content, encoding="utf-8")
+        _atomic_write_text(work_dir / fname, content)
         words, cjk = _block_counts(content)
         first_line = next((ln.strip() for ln in content.splitlines() if ln.strip()), "")[:60]
         manifest_lines.append(f"- `{fname}`: {words} words / {cjk} CJK — {first_line}")
         chunk_meta.append({"index": idx, "file": fname, "words": words, "cjk": cjk, "preview": first_line})
 
-    (work_dir / "chunks.md").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+    _atomic_write_text(work_dir / "chunks.md", "\n".join(manifest_lines) + "\n")
     print(
         json.dumps(
             {
@@ -487,6 +658,18 @@ def tail_sentences(text: str, count: int = 3, max_chars: int = 600) -> str:
     snippet = " ".join(parts[-max(1, count):]) if parts else prose
     if len(snippet) > max_chars:
         snippet = "..." + snippet[-max_chars:]
+    return snippet
+
+
+def head_sentences(text: str, count: int = 3, max_chars: int = 600) -> str:
+    """Extract the first `count` prose sentences for read-only lookahead context."""
+    prose = parse_markdown_structure(text)["prose_text"].strip()
+    if not prose:
+        return ""
+    parts = [s.strip() for s in re.split(r"(?<=[.!?。！？])\s+|\n+", prose) if s.strip()]
+    snippet = " ".join(parts[:max(1, count)]) if parts else prose
+    if len(snippet) > max_chars:
+        snippet = snippet[:max_chars] + "..."
     return snippet
 
 
@@ -553,11 +736,19 @@ def cmd_next(args: argparse.Namespace) -> int:
             ),
         }
 
+    next_context = None
+    if next_pos + 1 < total:
+        next_idx, next_src_path = src_items[next_pos + 1]
+        next_context = {
+            "index": next_idx,
+            "source_head": head_sentences(next_src_path.read_text(encoding="utf-8"), args.context_sentences),
+        }
+
     glossary_path = Path(args.glossary) if args.glossary else (work_dir / "glossary.md")
     matched_glossary: list[dict] = []
     if glossary_path.is_file():
         for entry in parse_glossary(glossary_path):
-            if term_present(entry["source"], content):
+            if entry_matches_source(entry, content):
                 matched_glossary.append(entry)
 
     print(
@@ -573,6 +764,7 @@ def cmd_next(args: argparse.Namespace) -> int:
                 "src_file": src_path.name,
                 "t2_file": t2_name,
                 "prev_context": prev_context,
+                "next_context": next_context,
                 "matched_glossary": matched_glossary,
                 "content": content,
             },
@@ -581,6 +773,103 @@ def cmd_next(args: argparse.Namespace) -> int:
         )
     )
     return 0
+
+
+def _is_plain_paragraph(block: str) -> bool:
+    stripped = block.lstrip()
+    if not stripped:
+        return False
+    if re.match(r"^(?:#{1,6}\s|`{3,}|~{3,}|\||[-*+]\s|\d+\.\s|>\s|\$\$|<)", stripped):
+        return False
+    if "```" in block or "~~~" in block or "\n|" in block or "\n#" in block:
+        return False
+    return True
+
+
+def _format_bilingual_pair(src_block: str, dst_block: str) -> str:
+    src_s = src_block.strip()
+    dst_s = dst_block.strip()
+    if not src_s:
+        return dst_s
+    if not dst_s or src_s == dst_s:
+        return dst_s or src_s
+    if _is_plain_paragraph(src_s):
+        quoted = "\n".join(f"> {line}" if line.strip() else ">" for line in src_s.splitlines())
+        return f"{quoted}\n\n{dst_s}"
+    return f"{src_s}\n\n{dst_s}"
+
+
+def _render_bilingual_chunk(src_text: str, dst_text: str) -> str:
+    src_blocks = split_markdown_blocks(src_text, attach_headings=False)
+    dst_blocks = split_markdown_blocks(dst_text, attach_headings=False)
+    if src_blocks and len(src_blocks) == len(dst_blocks):
+        return "\n\n".join(
+            _format_bilingual_pair(s_blk, d_blk) for s_blk, d_blk in zip(src_blocks, dst_blocks)
+        )
+    return _format_bilingual_pair(src_text, dst_text)
+
+
+def cmd_impact(args: argparse.Namespace) -> int:
+    work_dir = Path(args.work_dir)
+    if not work_dir.is_dir():
+        print(json.dumps({"ok": False, "error": f"Work directory not found: {work_dir}"}, ensure_ascii=False))
+        return 1
+    src_items: list[tuple[int, Path]] = []
+    for item in work_dir.iterdir():
+        if not item.is_file():
+            continue
+        match = SRC_CHUNK_FILE_RE.match(item.name)
+        if match:
+            src_items.append((int(match.group(1)), item))
+    if not src_items:
+        print(json.dumps({"ok": False, "error": "No chunk-NN.src.md files found."}, ensure_ascii=False))
+        return 1
+    src_items.sort(key=lambda pair: pair[0])
+
+    glossary_entries = None
+    glossary_path = Path(args.glossary) if args.glossary else (work_dir / "glossary.md")
+    if args.glossary and not glossary_path.is_file():
+        print(json.dumps({"ok": False, "error": f"Glossary file not found: {glossary_path}"}, ensure_ascii=False))
+        return 1
+    if glossary_path.is_file():
+        glossary_entries = parse_glossary(glossary_path)
+
+    checked = 0
+    untranslated: list[str] = []
+    affected: list[dict] = []
+    for idx, src_path in src_items:
+        t2_name = src_path.name.replace(".src.md", ".t2.md")
+        t2_path = work_dir / t2_name
+        if not t2_path.is_file() or not t2_path.read_text(encoding="utf-8").strip():
+            untranslated.append(src_path.name)
+            continue
+        checked += 1
+        res = verify_translation(
+            src_path.read_text(encoding="utf-8"),
+            t2_path.read_text(encoding="utf-8"),
+            glossary_entries=glossary_entries,
+            strict_paragraphs=args.strict_paragraphs,
+        )
+        if not res["ok"]:
+            affected.append(
+                {
+                    "index": idx,
+                    "src_file": src_path.name,
+                    "t2_file": t2_name,
+                    "errors": res["errors"],
+                    "warnings": res["warnings"],
+                }
+            )
+
+    payload = {
+        "ok": len(affected) == 0,
+        "checked_chunks": checked,
+        "untranslated_chunks": untranslated,
+        "affected_count": len(affected),
+        "affected_chunks": affected,
+    }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if payload["ok"] else 1
 
 
 def cmd_merge(args: argparse.Namespace) -> int:
@@ -609,15 +898,32 @@ def cmd_merge(args: argparse.Namespace) -> int:
             frontmatter_source = candidate
             break
 
-    merged = frontmatter_prefix + "\n\n".join(path.read_text(encoding="utf-8").strip() for _, path in chunk_items) + "\n"
+    rendered_chunks: list[str] = []
+    for _, t2_path in chunk_items:
+        dst_text = t2_path.read_text(encoding="utf-8").strip()
+        if args.bilingual:
+            src_path = work_dir / t2_path.name.replace(".t2.md", ".src.md")
+            if not src_path.is_file():
+                print(
+                    json.dumps(
+                        {"ok": False, "error": f"Source chunk not found for bilingual merge: {src_path.name}"},
+                        ensure_ascii=False,
+                    )
+                )
+                return 1
+            rendered_chunks.append(_render_bilingual_chunk(src_path.read_text(encoding="utf-8"), dst_text))
+        else:
+            rendered_chunks.append(dst_text)
+
+    merged = frontmatter_prefix + "\n\n".join(rendered_chunks) + "\n"
     out_path = Path(args.output_file)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(merged, encoding="utf-8")
+    _atomic_write_text(out_path, merged)
     print(
         json.dumps(
             {
                 "ok": True,
                 "chunks_merged": len(chunk_items),
+                "bilingual": bool(args.bilingual),
                 "frontmatter_source": frontmatter_source,
                 "output_file": str(out_path.resolve()),
             },
@@ -697,9 +1003,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_next.add_argument("--context-sentences", type=int, default=3)
     p_next.set_defaults(func=cmd_next)
 
+    p_impact = sub.add_parser("impact", help="Validate chunks individually to locate affected chunk-NN.t2.md files.")
+    p_impact.add_argument("work_dir")
+    p_impact.add_argument("--glossary", default=None)
+    p_impact.add_argument("--strict-paragraphs", action="store_true")
+    p_impact.set_defaults(func=cmd_impact)
+
     p_merge = sub.add_parser("merge", help="Merge optional frontmatter and chunk-NN.t2.md files.")
     p_merge.add_argument("work_dir")
     p_merge.add_argument("output_file")
+    p_merge.add_argument("--bilingual", action="store_true", help="Output bilingual source/translation Markdown.")
     p_merge.set_defaults(func=cmd_merge)
 
     p_verify = sub.add_parser("verify", help="Verify translation structure and glossary.")

@@ -307,6 +307,165 @@ class ArticleTranslateHelperTests(unittest.TestCase):
             self.assertFalse(done_data["pending_frontmatter"])
             self.assertEqual(done_data["remaining"], 0)
 
+    def test_next_bidirectional_context_and_glossary_aliases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp) / "work"
+            work_dir.mkdir()
+            (work_dir / "glossary.md").write_text(
+                "- Agentic Workflow → 智能体工作流 | 别名: AW, Agentic Workflows | 禁用: 代理工作流\n",
+                encoding="utf-8",
+            )
+            (work_dir / "chunk-01.src.md").write_text("Prev one. Prev two.", encoding="utf-8")
+            (work_dir / "chunk-01.t2.md").write_text("上文一。上文二。", encoding="utf-8")
+            (work_dir / "chunk-02.src.md").write_text("We adopt AW in production.", encoding="utf-8")
+            (work_dir / "chunk-03.src.md").write_text(
+                "Next first sentence. Next second sentence. Next third sentence.",
+                encoding="utf-8",
+            )
+
+            res = run_helper("next", str(work_dir), "--context-sentences", "2")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            data = json.loads(res.stdout)
+            self.assertEqual(data["index"], 2)
+            self.assertEqual(data["prev_context"]["index"], 1)
+            self.assertEqual(data["next_context"]["index"], 3)
+            self.assertIn("Next first sentence.", data["next_context"]["source_head"])
+            self.assertNotIn("Next third sentence.", data["next_context"]["source_head"])
+            # Matched via alias "AW"
+            self.assertEqual([g["source"] for g in data["matched_glossary"]], ["Agentic Workflow"])
+            self.assertEqual(data["matched_glossary"][0]["aliases"], ["AW", "Agentic Workflows"])
+
+            # Finish chunk-02 -> chunk-03 is last chunk, next_context must be None
+            (work_dir / "chunk-02.t2.md").write_text("我们在生产环境采用智能体工作流。", encoding="utf-8")
+            res_last = run_helper("next", str(work_dir))
+            self.assertEqual(res_last.returncode, 0, res_last.stderr)
+            last_data = json.loads(res_last.stdout)
+            self.assertEqual(last_data["index"], 3)
+            self.assertIsNone(last_data["next_context"])
+
+    def test_verify_math_footnotes_and_currency_false_positive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = base / "src.md"
+            dst_ok = base / "dst_ok.md"
+            dst_bad = base / "dst_bad.md"
+
+            src.write_text(
+                "# Paper\n\n"
+                "The complexity is $O(n \\log n)$ and costs $10 and $20 per run[^1].\n\n"
+                "$$\nE = mc^2 + x_{i}\n$$\n\n"
+                "[^1]: Measured on standard hardware.\n",
+                encoding="utf-8",
+            )
+            dst_ok.write_text(
+                "# 论文\n\n"
+                "复杂度为 $O(n \\log n)$，每次运行花费 10 美元和 20 美元[^1]。\n\n"
+                "$$\nE = mc^2 + x_{i}\n$$\n\n"
+                "[^1]: 在标准硬件上测得。\n",
+                encoding="utf-8",
+            )
+            res_ok = run_helper("verify", str(src), str(dst_ok), "--strict-paragraphs")
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout)
+            self.assertTrue(json.loads(res_ok.stdout)["ok"])
+
+            dst_bad.write_text(
+                "# 论文\n\n"
+                "复杂度为 $O(n)$，每次运行花费 10 美元和 20 美元。\n\n"
+                "$$\nE = mc^3\n$$\n",
+                encoding="utf-8",
+            )
+            res_bad = run_helper("verify", str(src), str(dst_bad))
+            self.assertNotEqual(res_bad.returncode, 0)
+            joined = "\n".join(json.loads(res_bad.stdout)["errors"])
+            self.assertIn("Inline math formula missing or altered", joined)
+            self.assertIn("Display math formula missing or altered", joined)
+            self.assertIn("Footnote definition mismatch", joined)
+            self.assertIn("Footnote reference missing or reduced", joined)
+
+    def test_impact_pinpoints_affected_chunks_after_glossary_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp) / "work"
+            work_dir.mkdir()
+            (work_dir / "glossary.md").write_text(
+                "- Context Window → 上下文窗口 | 别名: CW | 禁用: 语境窗\n",
+                encoding="utf-8",
+            )
+            (work_dir / "chunk-01.src.md").write_text("Intro paragraph with CW.", encoding="utf-8")
+            (work_dir / "chunk-01.t2.md").write_text("包含上下文窗口的简介段落。", encoding="utf-8")
+            (work_dir / "chunk-02.src.md").write_text("Second paragraph mentions Context Window.", encoding="utf-8")
+            (work_dir / "chunk-02.t2.md").write_text("第二段提到了语境窗。", encoding="utf-8")
+            (work_dir / "chunk-03.src.md").write_text("Not translated yet.", encoding="utf-8")
+
+            res = run_helper("impact", str(work_dir))
+            self.assertNotEqual(res.returncode, 0)
+            data = json.loads(res.stdout)
+            self.assertFalse(data["ok"])
+            self.assertEqual(data["checked_chunks"], 2)
+            self.assertEqual(data["untranslated_chunks"], ["chunk-03.src.md"])
+            self.assertEqual(data["affected_count"], 1)
+            self.assertEqual(data["affected_chunks"][0]["t2_file"], "chunk-02.t2.md")
+
+            # Fix chunk-02 and re-check
+            (work_dir / "chunk-02.t2.md").write_text("第二段提到了上下文窗口。", encoding="utf-8")
+            res_ok = run_helper("impact", str(work_dir))
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout)
+            self.assertTrue(json.loads(res_ok.stdout)["ok"])
+
+    def test_merge_bilingual_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp) / "work"
+            out_file = Path(tmp) / "bilingual.md"
+            work_dir.mkdir()
+            (work_dir / "chunk-01.src.md").write_text(
+                "# Intro\n\nFirst paragraph.\n\n```python\nx = 1\n```\n",
+                encoding="utf-8",
+            )
+            (work_dir / "chunk-01.t2.md").write_text(
+                "# 简介\n\n第一段。\n\n```python\nx = 1\n```\n",
+                encoding="utf-8",
+            )
+
+            res = run_helper("merge", str(work_dir), str(out_file), "--bilingual")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            payload = json.loads(res.stdout)
+            self.assertTrue(payload["bilingual"])
+            text = out_file.read_text(encoding="utf-8")
+            self.assertIn("# Intro", text)
+            self.assertIn("# 简介", text)
+            self.assertIn("> First paragraph.\n\n第一段。", text)
+            # Identical code block should not be duplicated
+            self.assertEqual(text.count("x = 1"), 1)
+            # Atomic write leaves no stray .tmp files
+            self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
+
+    def test_raw_html_block_preserved_on_split_and_ignored_in_structure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = base / "html_doc.md"
+            work_dir = base / "work"
+            src.write_text(
+                "# Real Heading\n\n"
+                "<!--\n# Not a heading\n$not_math$ {not_placeholder}\n-->\n\n"
+                "<style>\n#selector { color: red; }\n</style>\n\n"
+                + ("word " * 40)
+                + "\n",
+                encoding="utf-8",
+            )
+            res_stats = run_helper("stats", str(src))
+            self.assertEqual(res_stats.returncode, 0, res_stats.stderr)
+            stats = json.loads(res_stats.stdout)
+            self.assertEqual(stats["heading_count"], 1)
+
+            res_split = run_helper("split", str(src), str(work_dir), "--max-words", "20")
+            self.assertEqual(res_split.returncode, 0, res_split.stderr)
+            split_data = json.loads(res_split.stdout)
+            # Raw HTML blocks must stay intact within a single chunk
+            chunks = [(work_dir / c["file"]).read_text(encoding="utf-8") for c in split_data["chunks"]]
+            self.assertTrue(any("<!--\n# Not a heading" in c and "-->" in c for c in chunks))
+            self.assertTrue(any("<style>\n#selector { color: red; }\n</style>" in c for c in chunks))
+            # Atomic write leaves no stray .tmp files
+            self.assertEqual(list(work_dir.glob("*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main()
