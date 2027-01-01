@@ -449,11 +449,17 @@ def entry_matches_source(entry: dict, text: str) -> bool:
     return any(term_present(alias, text) for alias in entry.get("aliases", []))
 
 
+def _is_subsequence(sub: list, seq: list) -> bool:
+    it = iter(seq)
+    return all(item in it for item in sub)
+
+
 def verify_translation(
     source_text: str,
     translated_text: str,
     glossary_entries: list[dict] | None = None,
     strict_paragraphs: bool = False,
+    bilingual: bool = False,
 ) -> dict:
     src_fm, _ = split_frontmatter(source_text)
     dst_fm, _ = split_frontmatter(translated_text)
@@ -468,13 +474,34 @@ def verify_translation(
     if src_fm and not dst_fm:
         errors.append("YAML frontmatter missing in translation.")
 
-    if src["headings"] != dst["headings"]:
+    if bilingual:
+        src_h, dst_h = src["headings"], dst["headings"]
+        src_h_counts = Counter(src_h)
+        dst_h_counts = Counter(dst_h)
+        if (
+            not _is_subsequence(src_h, dst_h)
+            or len(dst_h) > 2 * len(src_h)
+            or any(dst_h_counts[lvl] > 2 * cnt for lvl, cnt in src_h_counts.items())
+            or set(dst_h_counts) - set(src_h_counts)
+        ):
+            errors.append(
+                f"Heading mismatch (bilingual): source has {len(src_h)} headings {src_h}, "
+                f"translated has {len(dst_h)} headings {dst_h}."
+            )
+    elif src["headings"] != dst["headings"]:
         errors.append(
             f"Heading mismatch: source has {len(src['headings'])} headings {src['headings']}, "
             f"translated has {len(dst['headings'])} headings {dst['headings']}."
         )
 
-    if len(src["code_langs"]) != len(dst["code_langs"]):
+    if bilingual:
+        src_c, dst_c = src["code_langs"], dst["code_langs"]
+        if len(dst_c) < len(src_c) or len(dst_c) > 2 * len(src_c) or not _is_subsequence(src_c, dst_c):
+            errors.append(
+                f"Fenced code block mismatch (bilingual): source={len(src_c)} {src_c}, "
+                f"translated={len(dst_c)} {dst_c}."
+            )
+    elif len(src["code_langs"]) != len(dst["code_langs"]):
         errors.append(
             f"Fenced code block count mismatch: source={len(src['code_langs'])}, "
             f"translated={len(dst['code_langs'])}."
@@ -484,7 +511,13 @@ def verify_translation(
             f"Code block language tags differ: source={src['code_langs']}, translated={dst['code_langs']}."
         )
 
-    if len(src["images"]) != len(dst["images"]):
+    if bilingual:
+        if len(dst["images"]) < len(src["images"]) or len(dst["images"]) > 2 * len(src["images"]):
+            errors.append(
+                f"Image count mismatch (bilingual): source={len(src['images'])}, "
+                f"translated={len(dst['images'])}."
+            )
+    elif len(src["images"]) != len(dst["images"]):
         errors.append(
             f"Image count mismatch: source={len(src['images'])}, translated={len(dst['images'])}."
         )
@@ -517,7 +550,17 @@ def verify_translation(
                 f"Inline math formula missing or altered: ${expr}$ (source={count}, translated={dst_count})."
             )
 
-    if src["footnote_defs"] != dst["footnote_defs"]:
+    if bilingual:
+        src_fd, dst_fd = src["footnote_defs"], dst["footnote_defs"]
+        if (
+            set(dst_fd) - set(src_fd)
+            or any(not (cnt <= dst_fd.get(fn_id, 0) <= 2 * cnt) for fn_id, cnt in src_fd.items())
+        ):
+            errors.append(
+                f"Footnote definition mismatch (bilingual): source={dict(src_fd)}, "
+                f"translated={dict(dst_fd)}."
+            )
+    elif src["footnote_defs"] != dst["footnote_defs"]:
         errors.append(
             f"Footnote definition mismatch: source={dict(src['footnote_defs'])}, "
             f"translated={dict(dst['footnote_defs'])}."
@@ -532,15 +575,16 @@ def verify_translation(
 
     src_p = src["paragraph_count"]
     dst_p = dst["paragraph_count"]
-    if strict_paragraphs:
-        if src_p != dst_p:
-            errors.append(f"Paragraph count mismatch (strict): source={src_p}, translated={dst_p}.")
-    else:
-        tolerance = max(2, int(src_p * 0.25))
-        if abs(src_p - dst_p) > tolerance:
-            warnings.append(
-                f"Paragraph count differs noticeably: source={src_p}, translated={dst_p}."
-            )
+    if not bilingual:
+        if strict_paragraphs:
+            if src_p != dst_p:
+                errors.append(f"Paragraph count mismatch (strict): source={src_p}, translated={dst_p}.")
+        else:
+            tolerance = max(2, int(src_p * 0.25))
+            if abs(src_p - dst_p) > tolerance:
+                warnings.append(
+                    f"Paragraph count differs noticeably: source={src_p}, translated={dst_p}."
+                )
 
     if glossary_entries:
         for entry in glossary_entries:
@@ -951,6 +995,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         dst_path.read_text(encoding="utf-8"),
         glossary_entries=glossary_entries,
         strict_paragraphs=args.strict_paragraphs,
+        bilingual=args.bilingual,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["ok"] else 1
@@ -1020,6 +1065,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("translated_file")
     p_verify.add_argument("--glossary", default=None)
     p_verify.add_argument("--strict-paragraphs", action="store_true")
+    p_verify.add_argument("--bilingual", action="store_true", help="Allow paired source/translation structure.")
     p_verify.set_defaults(func=cmd_verify)
 
     p_clean = sub.add_parser("cleanup", help="Safely remove a temporary working directory.")

@@ -438,6 +438,22 @@ class ArticleTranslateHelperTests(unittest.TestCase):
             # Atomic write leaves no stray .tmp files
             self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
 
+            # Bilingual output must pass verify --bilingual and fail without it
+            src_full = Path(tmp) / "src.md"
+            src_full.write_text("# Intro\n\nFirst paragraph.\n\n```python\nx = 1\n```\n", encoding="utf-8")
+            res_strict = run_helper("verify", str(src_full), str(out_file))
+            self.assertNotEqual(res_strict.returncode, 0)
+            res_bi = run_helper("verify", str(src_full), str(out_file), "--bilingual")
+            self.assertEqual(res_bi.returncode, 0, res_bi.stdout)
+            self.assertTrue(json.loads(res_bi.stdout)["ok"])
+
+            # Missing heading in bilingual output must still fail
+            bad_bi = Path(tmp) / "bad_bilingual.md"
+            bad_bi.write_text("> First paragraph.\n\n第一段。\n\n```python\nx = 1\n```\n", encoding="utf-8")
+            res_bad = run_helper("verify", str(src_full), str(bad_bi), "--bilingual")
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertIn("Heading mismatch (bilingual)", "\n".join(json.loads(res_bad.stdout)["errors"]))
+
     def test_raw_html_block_preserved_on_split_and_ignored_in_structure(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

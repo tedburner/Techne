@@ -5,6 +5,12 @@ description: 用户要求“提交代码”“提交推送”、commit、commit 
 
 # Git Commit 生成器
 
+需要检查工作区时，首条 Git 检查命令直接在目标仓库运行本技能的 [只读检查](scripts/inspect_git.py)，将 `<skill-dir>` 换成本文件所在目录。不要预跑 `git status`、`git branch` 或 `git diff`。脚本只读取本地状态，上游数据可能过期。
+
+```text
+python "<skill-dir>/scripts/inspect_git.py" --root . --with-diff
+```
+
 普通提交只用 `/git-commit`，无需类型。仅 Jira 格式可选填 `[jira_id] [type]`。用户提及旧称 `git-commit-jira` 时按 Jira 处理，可用 `/git-commit AIME-18505 perf` 或 `/git-commit 按 Jira 格式，从分支推断单号`。遵循用户与仓库授权规则，先识别本次意图。
 
 | 需求 | 执行范围 |
@@ -21,13 +27,7 @@ description: 用户要求“提交代码”“提交推送”、commit、commit 
 
 ## 检查工作区
 
-需要检查工作区时，首条 Git 检查命令直接在目标仓库运行本技能的 [只读检查](scripts/inspect_git.py)，将 `<skill-dir>` 换成本文件所在目录。无需先跑 `git status` 或重复采集统计。脚本只读取本地状态，上游数据可能过期。
-
-```text
-python "<skill-dir>/scripts/inspect_git.py" --root . --with-diff
-```
-
-- 首轮复用同一份 UTF-8 JSON。摘要按文件分享约 10 KiB 总预算，`truncated` 表示片段不完整。大范围变更时片段可直接放在顶层 `files` 各项（`inline_excerpts`），空间不足时仅保留统计与跳过原因（`excerpts_omitted`），按需用 `--path` 聚焦。若清单和风险等元数据本身超限，保留完整检查结果并标记 `over_budget`，在本地解析后分批查看，勿凭截断输出确认范围。
+- 首轮复用同一份 UTF-8 JSON，检查 `collected` 确认已采集项目。保留写入前复查、授权与结果核验。摘要按文件分享约 10 KiB 总预算，`truncated` 表示片段不完整。大范围变更时片段可直接放在顶层 `files` 各项（`inline_excerpts`），空间不足时仅保留统计与跳过原因（`excerpts_omitted`），按需用 `--path` 聚焦。若清单和风险等元数据本身超限，保留完整检查结果并标记 `over_budget`，在本地解析后分批查看，勿凭截断输出确认范围。
 - 输出含分支、HEAD、tracking、仓库规范文件（`repo_guides`）、Jira 与风格分析（`jira_candidates`、`jira_analysis`、`detected_style`）、文件列表、冲突以及自动跳过 lockfile/大文件/敏感文件的精简 diff 摘要（`diff_summary`）。`xy` 两列依次表示暂存区、工作区，`??` 是未跟踪文件。存在冲突或检查失败时暂停写操作。没有改动时仅在包含推送意图时继续推送检查。若用户指定了子集路径，可重复传 `--path <repo-relative-path>` 让范围与 Jira 重合度按目标路径计算；仅对被截断或需要细看的关键文件再按需补跑单文件 `git diff`。
 - **无 Python / 脚本不可用兜底**：用 `git status --porcelain=v1 -uall`、`git ls-files -u`、`git branch --show-current`、`git log --no-merges -20 --oneline`、`git diff --cached --stat` 与 `git diff --stat` 人工核对，初始仓库允许无历史。仍须执行下述检查并说明未运行脚本。
 - 优先采用用户指定范围。未指定且已有暂存时仅提交暂存内容，包括部分暂存的文件。无暂存时列出拟选文件，默认排除临时产物。范围外已有暂存内容时不得混入或擅自取消暂存，先说明并解决范围冲突。

@@ -87,3 +87,17 @@ class Distribution(unittest.TestCase):
             self.assertIn(source, updated)
             self.assertTrue(updated.startswith(codex_agents))
             self.assertTrue(updated.endswith("<!-- my-skills:rule:skill-routing:end -->\ntail\n"))
+            left = "<!-- my-skills:rule:anti-patterns:start -->"
+            right = "<!-- my-skills:rule:anti-patterns:end -->"
+            cmd = [bash, str(script), "anti-patterns", "codex"]
+            for markers in ([left], [right], [right, left], [left, left, right], [left, right, left, right]):
+                raw = "\r\n".join(["before", *markers, "keep my rules", ""]).encode()
+                agents.write_bytes(raw)
+                self.assertNotEqual(subprocess.run(cmd, env=env, capture_output=True).returncode, 0)
+                self.assertEqual(agents.read_bytes(), raw)
+            agents.write_bytes("\r\n".join(["before", left, "old", right, "tail", ""]).encode())
+            subprocess.run(cmd, env=env, capture_output=True, check=True)
+            first = agents.read_bytes()
+            self.assertTrue(first.endswith((right + "\r\ntail\r\n").encode()))
+            subprocess.run(cmd, env=env, capture_output=True, check=True)
+            self.assertEqual(agents.read_bytes(), first)

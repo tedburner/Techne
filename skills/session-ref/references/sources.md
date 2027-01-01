@@ -29,7 +29,8 @@
 
 | 变量 | 覆盖范围 |
 |---|---|
-| `SESSION_REF_HOME` | 索引目录（默认 `~/.session-ref`） |
+| `TECHNE_HOME` | Techne 技能数据根（默认 `~/.techne`），session-ref 用其下 `session-ref/` |
+| `SESSION_REF_HOME` | 索引目录（默认 `$TECHNE_HOME/session-ref`，即 `~/.techne/session-ref`） |
 | `SESSION_REF_HOME_DIR` | 模拟用户主目录（仅测试用） |
 | `GEMINI_HOME` | Antigravity 的 `.gemini` 根目录 |
 | `CLAUDE_CONFIG_DIR` | Claude Code 配置根目录（读取其下 `projects`） |

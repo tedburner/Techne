@@ -37,8 +37,12 @@ skills/<技能名>/
 ### 单一事实源与生成产物
 
 - `VERSION` 是全仓库唯一版本号来源，`SKILL.md` frontmatter 不得声明 `version`。
+- 同一未发布版本的多轮开发、修复、审查和重新打包沿用已确定的目标版本号，不重复升版。提交代码或生成本地安装包不代表已发布。
+- 规划下一次发布时，以最近正式发布的版本为基准，按本次变更中影响最大的类型升版。兼容性修复和优化递增补丁号，新增兼容功能或技能递增次版本号，不兼容变更递增主版本号。升版时将更低位归零。
 - `.claude-plugin/marketplace.json`、`.agents/plugins/marketplace.json`、`.codex-plugin/plugin.json` 与根目录 `plugin.json` 均为生成产物，禁止手改；修改 `VERSION` 或 `SKILL.md` frontmatter 后运行 `python3 -B scripts/build_metadata.py`（或 `make regenerate`）重新生成。
 - `skills/RESOLVER.md` 维护全部技能的路由、消歧与串联关系，与 `README.md`、`AGENTS.md` 技能表共同接受 `scripts/validate_skills.py` 校验。
+- 两端共享的日志处理函数维护在 `skills/session-ref/scripts/techne_sources.py`。修改后执行 `python -B scripts/build_metadata.py` 同步 token-usage 的独立安装副本，禁止手改生成副本。
+- 技能持久数据统一放在 `~/.techne/<技能名>/`（`TECHNE_HOME` 可覆盖），例如 `~/.techne/session-ref/index.db`、`~/.techne/token-usage/usage.db`，不再各自在用户目录下开点目录。
 - `packaging.allowlist` 为默认拒绝的发布白名单，由 `scripts/package_skills.py` 校验并打包。
 
 ## 维护安装器
@@ -52,7 +56,7 @@ skills/<技能名>/
 
 | 技能名称 | 命令 | 说明 |
 |----------|------|------|
-| <img src="docs/logo/git-commit.png" width="28" height="28" align="center" alt=""> Git Commit 生成器 | `/git-commit` | 汇总差异、冲突与脱敏风险位置，按 Gitmoji、Jira 或仓库规范拟稿，支持单号推断、四选一确认、预授权提交推送及本地与 PR/MR 合并 |
+| <img src="docs/logo/git-commit.png" width="28" height="28" align="center" alt=""> Git Commit 生成器 | `/git-commit` | 一次采集分支、差异、冲突与脱敏风险位置，按 Gitmoji、Jira 或仓库规范拟稿，支持单号推断、四选一确认、预授权提交推送及本地与 PR/MR 合并 |
 | <img src="docs/logo/repo-architecture-flow.png" width="28" height="28" align="center" alt=""> Repo 架构图生成器 | `/repo-architecture-flow` | 单次扫描收集多语言证据，支持 7 类图型和双主题，校验 SVG 与可编辑 Draw.io 的布局、标签和有向边 |
 | <img src="docs/logo/tech-graph.png" width="28" height="28" align="center" alt=""> Tech Graph 技术图谱生成器 | `/tech-graph` | 将技术文章、工具清单和选型资料绘制成信息图，支持 7 种布局、3 种主题，输出 SVG 与高清 PNG |
 | <img src="docs/logo/autopilot.png" width="28" height="28" align="center" alt=""> Autopilot 自主推进 | `/autopilot` | 按验收目标限轮实施、验证与返工，支持检查点恢复，按需复用 Shipyard、Maestro 和 Git Commit |
@@ -62,7 +66,8 @@ skills/<技能名>/
 | <img src="docs/logo/minesweeper.png" width="28" height="28" align="center" alt=""> Minesweeper 项目扫雷器 | `/minesweeper` | 只读评估交付风险，支持快速、全量、差异、专项审查和历史复核，按证据分级并给出整改建议 |
 | <img src="docs/logo/janitor.png" width="28" height="28" align="center" alt=""> Janitor 项目清道夫 | `/janitor` | 开发与交接收尾，清理代码残留与局部技术债，同步文档和项目规则，支持跨目录盘点、记忆整理、只读审计与授权清场 |
 | <img src="docs/logo/maestro.png" width="28" height="28" align="center" alt=""> Maestro 指挥家 | `/maestro` | 跨平台编排多模型 CLI 协作与编码派活，内置 5 大原生后端与 ACP 协议，支持场景会诊、Lanes 路由、多阶段派活、工作区隔离与主控验收 |
-| <img src="docs/logo/session-ref.png" width="28" height="28" align="center" alt=""> Session Ref 会话引用 | `/session-ref` | 跨客户端按标题搜索并引用本地历史会话，以 `agent:标题`（如 `claude:hello`）展示；支持技能入口与 Claude Code / Codex / Antigravity Hook 自动解析 `@agent:标题`，只读回源，支持歧义提示、历史索引脱敏与空文件保护 |
+| <img src="docs/logo/session-ref.png" width="28" height="28" align="center" alt=""> Session Ref 会话引用 | `/session-ref` | 跨客户端按标题搜索并引用本地历史会话，以 `agent:标题`（如 `claude:hello`）展示；支持技能入口与 Claude Code / Codex / Antigravity Hook 自动解析 `@agent:标题`，只读回源，支持歧义提示、历史索引脱敏、一次性迁移与空文件保护 |
+| <img src="docs/logo/token-usage.png" width="28" height="28" align="center" alt=""> Token Usage 用量汇总 | `/token-usage` | 汇总本机各 AI 客户端的 token 用量，按客户端、模型、会话、项目与日期输出报表和本地看板，支持技能调用与读取分析、按轮次刷新、ACP 去重与定价覆盖率 |
 
 ---
 

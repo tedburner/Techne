@@ -133,18 +133,31 @@ install_codex_block() {
     return
   fi
 
-  awk -v s="$start_marker" -v e="$end_marker" '
-    $0 == s { skip = 1; next }
-    $0 == e { skip = 0; next }
-    !skip { print }
-  ' "$dest" > "$tmp"
-
-  {
-    [ -s "$tmp" ] && printf '\n'
-    printf '%s\n' "$start_marker"
-    cat "$STAGED"
-    printf '\n%s\n' "$end_marker"
-  } >> "$tmp"
+  # Validate the entire existing block before publishing the temporary file.
+  if ! awk -v BINMODE=3 -v s="$start_marker" -v e="$end_marker" -v src="$STAGED" '
+    function emit(    row, rc) {
+      print s cr
+      while ((rc = getline row < src) > 0) { sub(/\r$/, "", row); print row cr }
+      if (rc < 0) exit 1
+      print cr
+      print e cr
+    }
+    NR == 1 && /\r$/ { cr = "\r" }
+    { line = $0; sub(/\r$/, "", line) }
+    line == s { if (seen++) exit 1; inside = 1; next }
+    line == e { if (!inside) exit 1; inside = 0; emit(); next }
+    index(line, s) || index(line, e) { exit 1 }
+    inside && /<!-- my-skills:rule:/ { exit 1 }
+    !inside { print }
+    END {
+      if (inside) exit 1
+      if (!seen) { if (NR) print cr; emit() }
+    }
+  ' "$dest" > "$tmp"; then
+    rm -f "$tmp"
+    echo "Cannot safely update rule markers in $dest." >&2
+    return 1
+  fi
 
   mv "$tmp" "$dest"
   echo "[OK] Updated marked block '${RULE}' in ${dest}"

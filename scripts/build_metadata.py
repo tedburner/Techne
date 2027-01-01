@@ -125,7 +125,15 @@ def build_expected_files(root: Path) -> dict[Path, str]:
         "description": summary,
     }
 
+    # Ship standalone skills, with one source of truth for local log formats.
+    common = root / "skills/session-ref/scripts/techne_sources.py"
+    shared = {}
+    if common.is_file() and (root / "skills/token-usage/scripts").is_dir():
+        shared[root / "skills/token-usage/scripts/techne_sources.py"] = (
+            "# Generated from session-ref/scripts/techne_sources.py by build_metadata.py.\n"
+            + common.read_text(encoding="utf-8"))
     return {
+        **shared,
         root / ".claude-plugin/marketplace.json": render_json(claude_marketplace),
         root / ".agents/plugins/marketplace.json": render_json(codex_marketplace),
         root / ".codex-plugin/plugin.json": render_json(codex_plugin),

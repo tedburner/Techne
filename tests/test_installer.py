@@ -284,6 +284,22 @@ with patch.object(sys.stdin, "isatty", return_value=True):
         self.assertFalse(self.codex.exists())
         self.assertFalse((self.home / ".gemini").exists())
 
+    def test_usage_standalone_install_and_uninstall(self):
+        args = ["--harness", "codex", "--skills", "token-usage"]
+        self.cli(*args, apply=True)
+        usage = self.skill.parent / "token-usage"
+        self.assertFalse(self.skill.exists())
+        for name in ("scripts/techne_sources.py", "web/app.js", "references/pricing.json"):
+            self.assertTrue((usage / name).is_file())
+        proc = subprocess.run([sys.executable, "-B", str(usage / "scripts/token_usage.py"),
+                               "report", "--no-sync", "--by", "skill", "--json"],
+                              cwd=self.home, capture_output=True, check=True,
+                              env=dict(self.env, TOKEN_USAGE_HOME=str(self.home / "usage")))
+        self.assertEqual(json.loads(proc.stdout)["skills"], [])
+        self.cli("--uninstall", *args, apply=True)
+        self.assertFalse(usage.exists())
+        self.assertTrue((self.home / "usage/usage.db").is_file())
+
     def test_release_install_update_and_integrity(self):
         archive = self.home.parent / "release.zip"
         subprocess.run([sys.executable, "-B", str(ROOT / "scripts/package_skills.py"),

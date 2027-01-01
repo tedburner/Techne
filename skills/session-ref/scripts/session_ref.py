@@ -2,7 +2,7 @@
 """session-ref: search and reference local conversations across AI clients.
 
 Commands: sync, search, get, hook, install-hooks, projects, timeline, status, clean.
-Read-only towards every client data store; owns only ~/.session-ref.
+Read-only towards every client data store; owns only ~/.techne/session-ref.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from session_ref_search import (
     expand_source_filters, format_ref, fuzzy_score, hook_ref, parse_ref, resolve_ref,
     search_sessions, source_keys_for, split_agent_query, suggest_sessions, _fold, _like_escape,
 )
-from session_ref_store import SCHEMA_VERSION, Store, ref_home
+from session_ref_store import SCHEMA_VERSION, Store, migration_guard, ref_home
 from session_ref_sync import (
     DEFAULT_HOOK_SYNC_TTL, DEFAULT_SYNC_TTL, FULL_SYNC_TTL, SyncLock, acquire_sync_lock,
     full_sync_due, load_live_session, matches_live, maybe_sync, refresh_references,
@@ -528,22 +528,32 @@ def cmd_clean(args) -> int:
     if args.mirror or not (args.index or args.tombstones):
         removed = clean_legacy_mirrors(cwd)
         print("已清理旧版 .chatref 镜像文件 %d 个（仅删除带 session_ref 标记的文件）。" % removed)
-    if args.index:
-        home = ref_home()
-        for name in ("index.db", "index.db-wal", "index.db-shm", "index.db-journal"):
-            p = home / name
-            if p.exists():
-                try:
-                    p.unlink()
-                except OSError as e:
-                    print("删除失败：%s (%s)" % (p, e))
-        print("已删除索引数据库（下次运行会重建）。")
-    if args.tombstones:
-        store = Store()
-        n = store.con.execute("delete from tombstones").rowcount
-        store.con.commit()
-        store.close()
-        print("已清理墓碑记录 %d 条。" % n)
+    if not (args.index or args.tombstones):
+        return 0
+    home = ref_home()
+    lock = acquire_sync_lock(home)
+    if lock is None:
+        print("无法获取同步锁，未清理索引或墓碑，请稍后重试。", file=sys.stderr)
+        return 1
+    try:
+        if args.index:
+            with migration_guard(home):
+                for name in ("index.db", "index.db-wal", "index.db-shm", "index.db-journal"):
+                    (home / name).unlink(missing_ok=True)
+            print("已删除索引数据库（下次运行会重建）。")
+        elif args.tombstones:
+            store = Store()
+            try:
+                n = store.con.execute("delete from tombstones").rowcount
+                store.con.commit()
+            finally:
+                store.close()
+            print("已清理墓碑记录 %d 条。" % n)
+    except (OSError, sqlite3.Error) as exc:
+        print("清理失败：%s" % exc, file=sys.stderr)
+        return 1
+    finally:
+        lock.release()
     return 0
 
 

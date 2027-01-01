@@ -101,12 +101,37 @@ def validate(root):
             errors.append("Resolver mismatch: skills/RESOLVER.md must match skills/*")
     elif (root / "VERSION").is_file():
         errors.append("Missing skills/RESOLVER.md")
+    route = root / "rules/skill-routing.md"
+    if route.is_file() or (root / "VERSION").is_file():
+        text = route.read_text(encoding="utf-8") if route.is_file() else ""
+        if sorted(re.findall(r"^\|\s*`([a-z0-9-]+)`\s*\|", text, re.M)) != skill_names:
+            errors.append("skill-routing.md must match skills/*")
+    usage = root / "skills/token-usage"
+    if usage.is_dir():
+        for rel in ("web/index.html", "web/app.js", "web/style.css", "references/pricing.json"):
+            path = usage / rel
+            if not path.is_file() or not path.stat().st_size:
+                errors.append(f"token-usage: missing {rel}")
+            elif path.suffix == ".json":
+                try:
+                    prices = json.loads(path.read_text(encoding="utf-8"))["models"]
+                    if not isinstance(prices, dict) or not prices:
+                        raise ValueError("empty price list")
+                    for key, price in prices.items():
+                        if not isinstance(price, dict) or any(
+                            type(price.get(k)) not in (int, float) or not 0 <= price[k] < float("inf")
+                            for k in ("input", "output", "cache_read", "cache_write")
+                            if k in ("input", "output") or price.get(k) is not None
+                        ):
+                            raise ValueError(f"invalid price for {key}")
+                except (KeyError, TypeError, ValueError) as exc:
+                    errors.append(f"token-usage: invalid {rel}: {exc}")
     for folder in folders:
         try:
             errors.extend(f"{folder.name}: {issue}" for issue in check_skill(folder))
         except (OSError, ValueError) as exc:
             errors.append(f"{folder.name}: {exc}")
-    for path in [*root.glob("skills/*/scripts/*.py"), *root.glob("scripts/*.py"), *root.glob("tests/*.py")]:
+    for path in [*root.glob("skills/*/scripts/**/*.py"), *root.glob("scripts/*.py"), *root.glob("tests/*.py")]:
         try:
             compile(path.read_bytes(), str(path), "exec")
         except (SyntaxError, OSError) as exc:

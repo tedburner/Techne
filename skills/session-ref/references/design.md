@@ -24,7 +24,7 @@ session_ref.py（CLI）  ◄──── session_ref_hook.py（三端 Hook 方�
 
 ## 索引数据库
 
-位置：`~/.session-ref/index.db`（`SESSION_REF_HOME` 可覆盖）。默认使用 SQLite 回滚日志模式，不依赖 FTS5——中文按 `LIKE` 子串匹配，多关键词按 AND 组合，避免默认分词器对中文失效。
+位置：`~/.techne/session-ref/index.db`（`TECHNE_HOME` < `SESSION_REF_HOME` 依次覆盖；首次运行会从旧位置 `~/.session-ref/index.db` 通过 SQLite Backup 迁移已提交数据并保留旧文件。独立的 `migration.db` 事务串行化首次导入并记录完成状态。旧库损坏时警告并重建，临时访问失败时保留重试机会，`clean --index` 保留完成标记）。默认使用 SQLite 回滚日志模式，不依赖 FTS5——中文按 `LIKE` 子串匹配，多关键词按 AND 组合，避免默认分词器对中文失效。
 
 表结构：
 
@@ -73,11 +73,11 @@ session_ref.py（CLI）  ◄──── session_ref_hook.py（三端 Hook 方�
 
 ## 历史持久化与更新策略
 
-- 索引是持久的本地 SQLite 数据库 `~/.session-ref/index.db`（`SESSION_REF_HOME` 可覆盖）：保存历史会话元数据、摘要与每条最多 4000 字符的脱敏片段；重启或后续运行直接复用，不重复全量解析。
+- 索引是持久的本地 SQLite 数据库 `~/.techne/session-ref/index.db`（`SESSION_REF_HOME` 可覆盖）：保存历史会话元数据、摘要与每条最多 4000 字符的脱敏片段；重启或后续运行直接复用，不重复全量解析。
 - **首次（空索引）**：同步完成建库（本机 847 条会话约 11–13s，取决于会话量与来源）；这是唯一一次前台全量等待。
 - **之后增量**：按指纹只解析新增/变化的会话，未变会话只批量更新 `last_seen`（本机热增量约 1s）。
 - **全量异步**：`SessionStart`（或带 `@` 的消息）发现距 `last_full_sync` 超过 24 小时（`FULL_SYNC_TTL`）时，派生 detached 进程执行 `sync --full --background` 并立即返回；子进程取得锁后再次确认到期才重建。记录 `last_full_attempt` 和 `full_retry_sources`，失败后冷却 15 分钟，同一 24 小时周期内只重试失败来源。全部成功才更新 `last_full_sync`。`SESSION_REF_BACKGROUND=0` 可关闭派生（测试用）。
-- **并发保护**：`~/.session-ref/sync.lock` 跨进程文件锁（Windows `msvcrt` / POSIX `flock`）。后台全量持锁时，前台 `maybe_sync` 与 Hook 增量直接跳过，继续使用已有历史索引；手动 `sync` 最多等待 30 秒，后台模式等待 5 秒。
+- **并发保护**：`~/.techne/session-ref/sync.lock` 跨进程文件锁（Windows `msvcrt` / POSIX `flock`）。后台全量持锁时，前台 `maybe_sync` 与 Hook 增量直接跳过，继续使用已有历史索引；手动 `sync` 最多等待 30 秒，后台模式等待 5 秒。
 - `SessionStart` 只做陈旧增量（`max(--ttl, 300)` 秒）并调度后台全量；`UserPromptSubmit`/`PreInvocation` 默认 60 秒增量（`--ttl`），消息无 `@` 时完全不接触索引。
 
 ## 实时性语义

@@ -18,6 +18,7 @@ if str(SCRIPTS) not in sys.path:
 
 import session_ref as sr  # noqa: E402
 import session_ref_adapters as ad  # noqa: E402
+import session_ref_store as sr_store  # noqa: E402
 
 
 def _write(path: Path, text: str):
@@ -1438,6 +1439,75 @@ class TestSessionRefRegression(SessionRefTestBase):
         msg = json.loads(raw)["injectSteps"][0]["ephemeralMessage"]
         self.assertIn("命中多个候选", msg)
         self.assertNotIn("body-review", msg)
+
+
+class SessionRefStorageHomeTests(unittest.TestCase):
+    """Storage lives under ~/.techne and copies a pre-existing legacy index once."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="sr-home-")
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        home_patch = mock.patch("pathlib.Path.home", return_value=self.home)
+        home_patch.start()
+        self.addCleanup(home_patch.stop)
+        env_patch = mock.patch.object(os, "environ", dict(os.environ))
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        os.environ.pop("SESSION_REF_HOME", None)
+        os.environ.pop("TECHNE_HOME", None)
+
+    def _make_legacy(self, marker: str = "kept") -> Path:
+        legacy = self.home / ".session-ref" / "index.db"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(legacy))
+        try:
+            con.execute("create table legacy_marker(v text)")
+            con.execute("insert into legacy_marker values (?)", (marker,))
+            con.commit()
+        finally:
+            con.close()
+        return legacy
+
+    def test_default_home_under_techne_with_env_overrides(self):
+        self.assertEqual(sr_store.ref_home(), self.home / ".techne" / "session-ref")
+        with mock.patch.dict(os.environ, {"TECHNE_HOME": str(self.root / "custom-root")}):
+            self.assertEqual(sr_store.ref_home(), self.root / "custom-root" / "session-ref")
+        with mock.patch.dict(os.environ, {"SESSION_REF_HOME": str(self.root / "explicit")}):
+            self.assertEqual(sr_store.ref_home(), self.root / "explicit")
+
+    def test_legacy_index_is_copied_not_moved(self):
+        legacy = self._make_legacy("kept")
+        store = sr_store.Store()
+        self.addCleanup(store.close)
+        self.assertEqual(store.db_path, self.home / ".techne" / "session-ref" / "index.db")
+        self.assertTrue(store.db_path.is_file())
+        self.assertTrue(legacy.is_file())
+        marker = store.con.execute("select v from legacy_marker").fetchone()["v"]
+        self.assertEqual(marker, "kept")
+        # A later legacy edit must not overwrite the migrated copy.
+        con = sqlite3.connect(str(legacy))
+        try:
+            con.execute("update legacy_marker set v='changed'")
+            con.commit()
+        finally:
+            con.close()
+        store.close()
+        store2 = sr_store.Store()
+        self.addCleanup(store2.close)
+        self.assertEqual(store2.con.execute("select v from legacy_marker").fetchone()["v"], "kept")
+
+    def test_explicit_home_does_not_import_legacy(self):
+        self._make_legacy("legacy")
+        custom = self.root / "explicit"
+        with mock.patch.dict(os.environ, {"SESSION_REF_HOME": str(custom)}):
+            store = sr_store.Store()
+            self.addCleanup(store.close)
+            self.assertEqual(store.db_path, custom / "index.db")
+            tables = {r[0] for r in store.con.execute("select name from sqlite_master where type='table'")}
+            self.assertNotIn("legacy_marker", tables)
 
 
 if __name__ == "__main__":

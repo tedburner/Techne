@@ -14,14 +14,14 @@ description: 跨客户端检索并引用本地历史会话（Antigravity、Claud
 - **源删即删**：源端删除的会话从索引移除并留无正文墓碑；`get` 或 Hook 回源发现已删时标注“已删除”，不复述旧摘要。
 - **索引只存元数据与截断片段**：标题、来源、项目、时间、指纹与每条≤4000 字符脱敏片段；正文由 `get`/Hook 回源实时读取。
 - **不覆盖范围**：ChatGPT / Work 云端会话不纳入；Trae IDE 加密库只索引 memory 摘要（`kind=digest`），不得冒充原文。
-- **格式会漂移**：存储属客户端内部实现，解析失败保留其他来源并报告，不猜测、不编造。
+- **格式会漂移**：解析失败保留其他来源并报告。
 - **输出脱敏**：可写打开旧索引时自动更新脱敏。输出前遮盖密钥、口令及 PIN；引用时保留来源、会话 key 与时间。
 - **Hook 属于用户配置**：`install-hooks` 只写三端官方 Hook 配置并保留用户已有条目；未经用户同意不要擅自执行安装或卸载。
 
 ## 前置条件
 
-- Python 3.9+（仅标准库），入口为 `scripts/session_ref.py`。安装或升级时复制整个技能目录，包含全部脚本和来源模块。
-- 索引默认在 `~/.session-ref/index.db`，可用环境变量 `SESSION_REF_HOME` 覆盖。
+- Python 3.9+（仅标准库），入口为 `scripts/session_ref.py`。升级时复制完整技能目录。
+- 索引默认在 `~/.techne/session-ref/index.db`（默认迁移旧库一次并保留原件，指定 `SESSION_REF_HOME` 则跳过）。
 - 无 Python 则无法索引与回源，不得跳过实时校验：告知安装 Python，或手工读源并说明未校验。
 
 ## 引用格式
@@ -104,7 +104,7 @@ python3 -B <skill-dir>/scripts/session_ref.py install-hooks --client all
 - **归档**：归档会话（Codex `archived_sessions`、Antigravity archived 标记等）默认不出现在搜索中，`--include-archived` 可查。
 - **回退/压缩/改写**：指纹含消息数、更新时间或文件 stat，变化即整条重解析覆盖，不做只追加。
 - **增量**：按来源记录同步时间。指纹包含文件状态、独立标题和归档等相关元数据，扫描不完整时保留未读索引，警告可用 `status` 查看。
-- **自有数据**：只管理 `~/.session-ref/`；旧版 `.chatref` 镜像已停用，`clean --mirror` 只删带标记的遗留文件。读取会话不清理镜像。
+- **自有数据**：只管理 `~/.techne/session-ref/`；旧版 `.chatref` 镜像已停用，`clean --mirror` 只删带标记的遗留文件。读取会话不清理镜像。
 
 ## 故障与降级
 
@@ -116,10 +116,10 @@ python3 -B <skill-dir>/scripts/session_ref.py install-hooks --client all
 | 搜索无结果 | 看模糊建议或按来源回退；仍无则加 `--deep` 搜正文或 `sync --full`，如实说明 |
 | Hook 未注入 | Codex 查 `/hooks` 是否已信任；重跑 `install-hooks --client <端>`；确认 `@agent:标题` 与索引一致 |
 | 安装时 JSON 非法 | 脚本会拒绝修改并报错；让用户手工合并，不要覆盖配置 |
-| 索引损坏 | `clean --index` 后重新 `sync --full` |
+| 索引损坏 | `clean --index` 后 `sync --full`，不再导入旧库 |
 
 ## 参考文档
 
-- 各来源路径（Windows / macOS / Linux）、格式与限制：`references/sources.md`
+- 来源路径、格式与限制：`references/sources.md`
 - 索引模型、引用解析、Hook 协议与测试：`references/design.md`
 - 客户端 Hook 配置与字段：`docs/harness/README.md`

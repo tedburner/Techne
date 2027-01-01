@@ -1,0 +1,4 @@
+interface:
+  display_name: "Token Usage 用量汇总"
+  short_description: "跨客户端汇总 token 用量与技能证据，输出报表和本地看板"
+  default_prompt: "使用 $token-usage 汇总我本机各客户端的 token 用量，并按客户端、模型和会话给出统计。"

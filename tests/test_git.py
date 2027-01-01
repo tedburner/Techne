@@ -34,6 +34,9 @@ class GitInspection(unittest.TestCase):
         self.output_size = len(proc.stdout)
         return json.loads(proc.stdout) if proc.stdout.strip() else proc.stderr.decode(errors="replace")
 
+    def test_inspection_lists_available_checks(self):
+        self.assertIn("status", self.inspect()["collected"])
+
     def test_local_merge_preflight(self):
         self.commit("base")
         self.git("checkout", "-b", "feature")

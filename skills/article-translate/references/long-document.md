@@ -24,7 +24,7 @@
   ```text
   python "<skill-dir>/scripts/translate_helper.py" verify "<source_file>" "<output_file>" --glossary "<work_dir>/glossary.md"
   ```
-  `technical` / `academic` 文体可追加 `--strict-paragraphs`。若报错（标题数、代码块数、公式/脚注、配图数、Frontmatter、占位符、URL 次数或术语不一致），或中途修改了 `glossary.md` 需定位受影响块，运行 `impact` 子命令精准找出待修的 `chunk-NN.t2.md`：
+  `technical` / `academic` 文体可追加 `--strict-paragraphs`；若用 `merge --bilingual` 生成双语对照稿，校验时追加 `--bilingual`（或先用 `impact` 校验纯译文块）。若报错（标题数、代码块数、公式/脚注、配图数、Frontmatter、占位符、URL 次数或术语不一致），或中途修改了 `glossary.md` 需定位受影响块，运行 `impact` 子命令精准找出待修的 `chunk-NN.t2.md`：
   ```text
   python "<skill-dir>/scripts/translate_helper.py" impact "<work_dir>" --glossary "<work_dir>/glossary.md"
   ```

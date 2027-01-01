@@ -26,6 +26,11 @@ class Inventory(unittest.TestCase):
             (root / "README.md").write_text("| 技能名称 | 命令 | 说明 |\n| Example | `/example` | Demo |", encoding="utf-8")
             (root / "AGENTS.md").write_text("")
             (root / "skills/RESOLVER.md").write_text("| `other` | `/other` | mismatch |\n", encoding="utf-8")
+            (folder / "scripts/nested").mkdir()
+            (folder / "scripts/nested/deeper.py").write_text("if True\n")
+            (root / "rules").mkdir()
+            (root / "rules/skill-routing.md").write_text("")
+            (root / "skills/token-usage").mkdir()
             issues = "\n".join(validate(root))
             for problem in (
                 "Inventory",
@@ -39,6 +44,6 @@ class Inventory(unittest.TestCase):
                 "missing.py",
                 "hardcoded repo script path",
                 "nonportable",
-                "broken.py",
+                "broken.py", "deeper.py", "skill-routing", "pricing.json", "app.js",
             ):
                 self.assertIn(problem, issues)

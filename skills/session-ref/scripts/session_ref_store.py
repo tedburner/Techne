@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import warnings
+from contextlib import closing, contextmanager
 import sqlite3
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
@@ -58,9 +61,57 @@ CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_key);
 """
 
 
+def techne_home() -> Path:
+    v = os.environ.get("TECHNE_HOME")
+    return Path(v).expanduser() if v else Path.home() / ".techne"
+
+
 def ref_home() -> Path:
     v = os.environ.get("SESSION_REF_HOME")
-    return Path(v).expanduser() if v else Path.home() / ".session-ref"
+    if v:
+        return Path(v).expanduser()
+    return techne_home() / "session-ref"
+
+
+def legacy_index_path() -> Path:
+    return Path.home() / ".session-ref" / "index.db"
+
+
+@contextmanager
+def migration_guard(home: Path):
+    """A separate SQLite transaction serializes import and explicit clean across clients."""
+    home.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(home / "migration.db", timeout=15)) as guard, guard:
+        guard.execute("begin immediate")
+        guard.execute("create table if not exists completed (source text primary key)")
+        yield guard
+        guard.execute("insert or ignore into completed values ('legacy')")
+
+
+def migrate_legacy_index(home: Path, db_path: Path) -> bool:
+    with migration_guard(home) as guard:
+        if db_path.exists() or guard.execute("select 1 from completed where source='legacy'").fetchone():
+            return False
+        legacy = legacy_index_path()
+        if not legacy.is_file() or legacy.resolve() == db_path.resolve():
+            return False
+        with tempfile.TemporaryDirectory(dir=home, prefix="import-") as folder:
+            tmp = Path(folder) / "index.db"
+            try:
+                with closing(sqlite3.connect(legacy.resolve().as_uri() + "?mode=ro", uri=True)) as src:
+                    if src.execute("pragma quick_check").fetchone()[0] != "ok":
+                        raise sqlite3.DatabaseError("legacy index failed integrity check")
+                    with closing(sqlite3.connect(tmp)) as dest:
+                        src.backup(dest)
+                        dest.execute("pragma journal_mode=delete")
+            except sqlite3.OperationalError:
+                # A busy or temporarily inaccessible source must remain retryable.
+                raise
+            except sqlite3.DatabaseError:
+                warnings.warn("旧索引损坏，已保留原文件，将从本机来源重建索引。")
+                return False
+            os.replace(tmp, db_path)
+        return True
 
 
 class Store:
@@ -69,6 +120,8 @@ class Store:
         self.db_path = self.home / "index.db"
         if create:
             self.home.mkdir(parents=True, exist_ok=True)
+            if home is None and not os.environ.get("SESSION_REF_HOME") and not self.db_path.exists():
+                migrate_legacy_index(self.home, self.db_path)
             self.con = sqlite3.connect(str(self.db_path), timeout=10.0)
             self.con.row_factory = sqlite3.Row
             self.con.execute("pragma secure_delete=ON")

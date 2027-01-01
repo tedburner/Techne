@@ -540,10 +540,12 @@ def main():
     candidates, analysis = jira_analysis(branch, head, scope)
     guides = [name for name in ("AGENTS.md", "CLAUDE.md") if Path(name).is_file()]
     result = {"branch": branch, "head": head, "tracking": track,
+              "collected": ["status", "branch", "head", "tracking", "risks", "conflicts"],
               "repo_guides": guides, "risks": risks,
               "jira_candidates": candidates, "jira_analysis": analysis,
               "files": files, "conflicts": [f["path"] for f in files if f.get("conflict")]}
     if args.with_diff:
+        result["collected"].append("diff_summary")
         result["diff_summary"] = diff_summary(files, scope, max_lines=max(1, args.max_diff_lines))
         fit_diff(result)
     sys.stdout.buffer.write(compact(result) + b"\n")

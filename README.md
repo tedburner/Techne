@@ -6,7 +6,7 @@ Techne（古希腊语 τέχνη，技艺）——个人 Agent 工具仓库，�
 
 | 技能名称 | 命令 | 说明 |
 |----------|------|------|
-| <img src="docs/logo/git-commit.png" width="28" height="28" align="center" alt=""> Git Commit 生成器 | `/git-commit` | 汇总差异、冲突与脱敏风险位置，按 Gitmoji、Jira 或仓库规范拟稿，支持单号推断、四选一确认、预授权提交推送及本地与 PR/MR 合并 |
+| <img src="docs/logo/git-commit.png" width="28" height="28" align="center" alt=""> Git Commit 生成器 | `/git-commit` | 一次采集分支、差异、冲突与脱敏风险位置，按 Gitmoji、Jira 或仓库规范拟稿，支持单号推断、四选一确认、预授权提交推送及本地与 PR/MR 合并 |
 | <img src="docs/logo/repo-architecture-flow.png" width="28" height="28" align="center" alt=""> Repo 架构图生成器 | `/repo-architecture-flow` | 单次扫描收集多语言证据，支持 7 类图型和双主题，校验 SVG 与可编辑 Draw.io 的布局、标签和有向边 |
 | <img src="docs/logo/tech-graph.png" width="28" height="28" align="center" alt=""> Tech Graph 技术图谱生成器 | `/tech-graph` | 将技术文章、工具清单和选型资料绘制成信息图，支持 7 种布局、3 种主题，输出 SVG 与高清 PNG |
 | <img src="docs/logo/autopilot.png" width="28" height="28" align="center" alt=""> Autopilot 自主推进 | `/autopilot` | 按验收目标限轮实施、验证与返工，支持检查点恢复，按需复用 Shipyard、Maestro 和 Git Commit |
@@ -16,7 +16,8 @@ Techne（古希腊语 τέχνη，技艺）——个人 Agent 工具仓库，�
 | <img src="docs/logo/minesweeper.png" width="28" height="28" align="center" alt=""> Minesweeper 项目扫雷器 | `/minesweeper` | 只读评估交付风险，支持快速、全量、差异、专项审查和历史复核，按证据分级并给出整改建议 |
 | <img src="docs/logo/janitor.png" width="28" height="28" align="center" alt=""> Janitor 项目清道夫 | `/janitor` | 开发与交接收尾，清理代码残留与局部技术债，同步文档和项目规则，支持跨目录盘点、记忆整理、只读审计与授权清场 |
 | <img src="docs/logo/maestro.png" width="28" height="28" align="center" alt=""> Maestro 指挥家 | `/maestro` | 跨平台编排多模型 CLI 协作与编码派活，内置 5 大原生后端与 ACP 协议，支持场景会诊、Lanes 路由、多阶段派活、工作区隔离与主控验收 |
-| <img src="docs/logo/session-ref.png" width="28" height="28" align="center" alt=""> Session Ref 会话引用 | `/session-ref` | 跨客户端按标题搜索并引用本地历史会话，以 `agent:标题`（如 `claude:hello`）展示；支持技能入口与 Claude Code / Codex / Antigravity Hook 自动解析 `@agent:标题`，只读回源，支持歧义提示、历史索引脱敏与空文件保护 |
+| <img src="docs/logo/session-ref.png" width="28" height="28" align="center" alt=""> Session Ref 会话引用 | `/session-ref` | 跨客户端按标题搜索并引用本地历史会话，以 `agent:标题`（如 `claude:hello`）展示；支持技能入口与 Claude Code / Codex / Antigravity Hook 自动解析 `@agent:标题`，只读回源，支持歧义提示、历史索引脱敏、一次性迁移与空文件保护 |
+| <img src="docs/logo/token-usage.png" width="28" height="28" align="center" alt=""> Token Usage 用量汇总 | `/token-usage` | 汇总本机各 AI 客户端的 token 用量，按客户端、模型、会话、项目与日期输出报表和本地看板，支持技能调用与读取分析、按轮次刷新、ACP 去重与定价覆盖率 |
 
 ---
 
@@ -161,8 +162,21 @@ python -B skills/session-ref/scripts/session_ref.py install-hooks --client codex
 
 - 安装幂等，保留已有 Hook 与其他配置；配置文件不是合法 JSON 时拒绝写入；`--dry-run` 会打码已有配置中的密钥。
 - Codex 首次使用需在 `/hooks` 中审核并信任；Antigravity 默认写全局 Hook，如只需单工作区生效，可把同名配置放入 `<workspace>/.agents/hooks.json`。
-- 索引保存在 `~/.session-ref/index.db`（SQLite）：首次同步建立历史，之后只做增量；启动时若距上次全量超过 24 小时，会在后台异步重建，不阻塞客户端打开。
+- 索引保存在 `~/.techne/session-ref/index.db`（SQLite，`TECHNE_HOME` 可改根目录；首次运行一次性备份迁移旧 `~/.session-ref/index.db`，保留旧文件。清理新索引后不会再次导入）：首次同步建立历史，之后只做增量；启动时若距上次全量超过 24 小时，会在后台异步重建，不阻塞客户端打开。
 - 升级时请复制整个技能目录，保留所有脚本和来源模块。首次打开旧索引会清空派生会话与消息并重新脱敏墓碑，下一次同步从本地来源重建。更新已有 Hook 命令前先预览并确认，Codex 可能需要重新信任。
+
+### 查看用量与技能分析
+
+仓库内运行以下命令。安装后将路径换成对应技能的脚本位置。
+
+```sh
+python -B skills/token-usage/scripts/token_usage.py report --since 30d
+python -B skills/token-usage/scripts/token_usage.py report --by skill
+python -B skills/token-usage/scripts/token_usage.py report --skill git-commit --json
+python -B skills/token-usage/scripts/token_usage.py serve
+```
+
+看板可切换「用量总览」和「技能分析」。技能页分别统计明确调用与技能文件读取，按客户端和活跃日查看使用情况。同轮多技能和仅语义推断的轮次不分配 token。详见[统计口径](skills/token-usage/references/metrics.md)。首次升级会重新分析本地日志，源文件不可用时保留历史数据。
 
 ### 手动安装时可选的跨技能 Rules
 
