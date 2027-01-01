@@ -43,7 +43,7 @@ python3 -B <skill-dir>/scripts/token_usage.py report --since 2026-12-01 --until 
 ```
 
 - 默认先增量同步再输出 Markdown：总览、按客户端、模型 Top 10、会话 Top 10、每日趋势（存在多种角色时附按角色）。
-- 时间：`today`、`yesterday`、`week`、`month`、`7d`/`30d`、`YYYY-MM-DD`、ISO8601；`--until YYYY-MM-DD` 含当天。
+- 时间：`today`、`yesterday`、`week`、`month`、`year`（今年）、`last-year`（去年）、`7d`/`30d`、`YYYY-MM-DD`、ISO8601；`--until YYYY-MM-DD` 含当天。
 - 过滤：`--client`、`--model`（逗号分隔）、`--project`（路径子串）、`--conversation`、`--bridge-policy dedupe|count|exclude`；`--q` 搜索会话、`--sort total|recent|calls` 排序会话；`--no-sync` 跳过同步；`--json` 供脚本使用。指定 `--conversation` 时结果附 `calls` 与 Markdown 逐次调用表。
 
 ### 技能分析

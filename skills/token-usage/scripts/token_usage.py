@@ -52,6 +52,13 @@ def parse_bound(text: str, is_until: bool = False):
         if is_until:
             first = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
         return int(first.timestamp() * 1000)
+    if raw in ("year", "last-year"):
+        first = _local_midnight(now).replace(month=1, day=1)
+        if raw == "last-year":
+            first = first.replace(year=first.year - 1)
+        if is_until:
+            first = first.replace(year=first.year + 1)
+        return int(first.timestamp() * 1000)
     m = re.fullmatch(r"(\d+)\s*([dw])", raw)
     if m:
         count = int(m.group(1))
@@ -68,7 +75,7 @@ def parse_bound(text: str, is_until: bool = False):
     from usage_common import parse_ts
     ts = parse_ts(text)
     if ts is None:
-        raise SystemExit("无法解析时间：%s（支持 today / yesterday / week / month / 7d / 30d / YYYY-MM-DD / ISO8601）" % text)
+        raise SystemExit("无法解析时间：%s（支持 today / yesterday / week / month / year / last-year / 7d / 30d / YYYY-MM-DD / ISO8601）" % text)
     return ts
 
 
@@ -107,7 +114,7 @@ def period_label(filters: dict, until_text: str = "") -> str:
     if until is None:
         return "全部时间" if since is None else "%s 起" % fmt(since)
     raw = (until_text or "").strip().lower()
-    calendar_end = raw in ("today", "yesterday", "week", "month") or re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw)
+    calendar_end = raw in ("today", "yesterday", "week", "month", "year", "last-year") or re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw)
     if calendar_end or (not raw and datetime.fromtimestamp(until / 1000).time() == datetime.min.time()):
         end = datetime.fromtimestamp((until - 1) / 1000).date().isoformat()
     else:
@@ -191,7 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.set_defaults(func=cmd_sync)
 
     def add_filters(p):
-        p.add_argument("--since", help="起始时间：today / yesterday / week / month / 7d / 30d / YYYY-MM-DD / ISO8601")
+        p.add_argument("--since", help="起始时间：today / yesterday / week / month / year / last-year / 7d / 30d / YYYY-MM-DD / ISO8601")
         p.add_argument("--until", help="截止时间（含当天）：同 --since 格式")
         p.add_argument("--client", help="客户端过滤，逗号分隔")
         p.add_argument("--model", help="模型过滤，逗号分隔")

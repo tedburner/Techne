@@ -803,6 +803,29 @@ class TokenUsageTestCase(unittest.TestCase):
         self.assertTrue(any(c["client"] == "workbuddy" for c in facets["clients"]))
         self.assertEqual(facets["bridge_suppressed"], 1)
 
+    def test_year_and_last_year_presets(self):
+        from datetime import datetime
+
+        class FrozenDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2027, 5, 6, 15, 30, 0)
+
+        def stamp(y, m, d):
+            return int(datetime(y, m, d).timestamp() * 1000)
+
+        with mock.patch.object(tu, "datetime", FrozenDatetime):
+            self.assertEqual(tu.parse_bound("year"), stamp(2027, 1, 1))
+            self.assertEqual(tu.parse_bound("year", is_until=True), stamp(2028, 1, 1))
+            self.assertEqual(tu.parse_bound("last-year"), stamp(2026, 1, 1))
+            self.assertEqual(tu.parse_bound("last-year", is_until=True), stamp(2027, 1, 1))
+        label = tu.period_label({"since": stamp(2026, 1, 1), "until": stamp(2027, 1, 1)}, "last-year")
+        self.assertEqual(label, "2026-01-01 ~ 2026-12-31")
+        year = datetime.now().year
+        filters = filters_from_query({"since": ["last-year"], "until": ["last-year"]})
+        self.assertEqual(filters["since"], stamp(year - 1, 1, 1))
+        self.assertEqual(filters["until"], stamp(year, 1, 1))
+
     def test_payload_heat_and_model_timeline(self):
         payload = build_payload(self.store, {"bridge_policy": "dedupe"})
         heat = payload["heat"]

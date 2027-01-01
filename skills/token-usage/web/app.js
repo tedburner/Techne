@@ -152,6 +152,9 @@
       p.set("since", "7d");
     } else if (state.range === "30d") {
       p.set("since", "30d");
+    } else if (state.range === "year" || state.range === "last-year") {
+      p.set("since", state.range);
+      if (state.range === "last-year") p.set("until", "last-year");
     }
     if (state.clients.size) p.set("client", Array.from(state.clients).join(","));
     if (state.model === MISSING) p.set("missing_model", "1");
@@ -399,7 +402,7 @@
       clear: () => { state.project = ""; setSelectValue($("project-select"), ""); state.convOffset = 0; loadReport(); },
     });
     if (state.range !== "all") {
-      const names = { today: "今日", "7d": "近 7 天", "30d": "近 30 天", custom: (state.from || "") + " ~ " + (state.to || "") };
+      const names = { today: "今日", "7d": "近 7 天", "30d": "近 30 天", year: "今年", "last-year": "去年", custom: (state.from || "") + " ~ " + (state.to || "") };
       items.push({
         label: "时间：" + (names[state.range] || state.range),
         clear: () => {

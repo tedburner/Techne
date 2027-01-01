@@ -15,7 +15,7 @@ from usage_report import build_payload
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 STATIC_FILES = {"index.html", "app.js", "style.css"}
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
-PRESET_SINCE = {"today", "yesterday", "week", "month", "7d", "30d", "14d", "90d"}
+PRESET_SINCE = {"today", "yesterday", "week", "month", "year", "last-year", "7d", "30d", "14d", "90d"}
 
 
 def _int_or_none(value):
