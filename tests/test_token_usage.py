@@ -612,7 +612,9 @@ class TokenUsageTestCase(unittest.TestCase):
         self.assertTrue(payload["sync_errors"])
 
     def test_no_event_for_non_usage_append(self):
-        path = next((self.home / ".codex").rglob("*.jsonl"))
+        # Use the session that already has a title; appending a first user
+        # message to an untitled session legitimately changes its metadata.
+        path = self.home / ".codex/sessions/2026/12/rollout-1.jsonl"
         with path.open("a", encoding="utf-8") as fh:
             fh.write('{"type":"event_msg","payload":{"type":"user_message","message":"next"}}\n')
         result = run_sync(self.store)
