@@ -16,6 +16,12 @@
   const MISSING = "__techne_missing__";
   const modelLabel = (v) => v === MISSING ? "（未知模型）" : v;
   const projectLabel = (v) => v === MISSING ? "（未标注）" : v;
+  function projectName(v) {
+    const text = projectLabel(v).trim();
+    if (!text || text === "—") return text || "—";
+    const parts = text.replace(/\\/g, "/").replace(/\/+$/, "").split("/");
+    return parts[parts.length - 1] || text;
+  }
   const state = {
     range: "all",
     from: "",
@@ -102,13 +108,6 @@
     if (!ms) return "—";
     const d = new Date(ms);
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  }
-  function shortPath(path, limit) {
-    const text = path || "";
-    if (!text) return "—";
-    if (text.length <= limit) return text;
-    const keep = Math.max(6, Math.floor((limit - 3) / 2));
-    return text.slice(0, keep) + "..." + text.slice(-keep);
   }
   function conversationTitle(row) {
     const title = (row.title || "").trim();
@@ -300,9 +299,9 @@
     const projects = (state.meta && state.meta.projects) || [];
     select.innerHTML = '<option value="">全部项目</option>' + projects.map((p) => {
       const full = projectLabel(p.project_path || MISSING);
-      return `<option value="${esc(p.project_path || MISSING)}" title="${esc(full)}">${esc(shortPath(full, 34))}（${compact(p.total)}）</option>`;
+      return `<option value="${esc(p.project_path || MISSING)}" title="${esc(full)}">${esc(projectName(full))}（${compact(p.total)}）</option>`;
     }).join("");
-    setSelectValue(select, state.project, shortPath(projectLabel(state.project), 34));
+    setSelectValue(select, state.project, projectName(state.project));
   }
 
   async function loadMeta() {
@@ -397,7 +396,7 @@
       clear: () => { state.model = ""; setSelectValue($("model-select"), ""); state.convOffset = 0; loadReport(); },
     });
     if (state.project) items.push({
-      label: "项目：" + shortPath(projectLabel(state.project), 36),
+      label: "项目：" + projectName(state.project),
       title: projectLabel(state.project),
       clear: () => { state.project = ""; setSelectValue($("project-select"), ""); state.convOffset = 0; loadReport(); },
     });
@@ -1073,7 +1072,7 @@
       return `<div class="proj-row${it.other ? "" : " clickable"}${selected ? " selected" : ""}" ${it.other ? "" : `data-proj="${esc(key)}"`} data-tip="${esc(tipBits.join(" · "))}">
         <div class="proj-head">
           <span class="dot" style="background:${segs[i].color}"></span>
-          <span class="proj-name">${esc(shortPath(it.name, 56))}</span>
+          <span class="proj-name">${esc(projectName(it.name))}</span>
           <span class="proj-pct">${share.toFixed(1)}%</span>
         </div>
         <div class="proj-bar"><i style="width:${(it.value / maxVal * 100).toFixed(1)}%;background:${segs[i].color}"></i></div>
@@ -1088,7 +1087,7 @@
       row.addEventListener("click", () => {
         const path = row.dataset.proj;
         state.project = state.project === path ? "" : path;
-        setSelectValue($("project-select"), state.project, shortPath(projectLabel(state.project), 34));
+        setSelectValue($("project-select"), state.project, projectName(state.project));
         state.convOffset = 0;
         loadReport();
       });
@@ -1153,7 +1152,7 @@
         <td class="num" style="text-align:left" data-tip="${esc(fmtFull(r.last_ts))}">${esc(fmtDayTime(r.last_ts))}</td>
         <td><span class="badge client" style="--badge-color:${clientColor(r.client)}">${esc(r.client)}</span></td>
         <td><div class="conv-title" title="${esc(title)}">${esc(title)}</div><div class="conv-sub copy-id" data-id="${esc(id)}" title="来源 ${esc(r.client)} · 点击复制完整会话 ID：${esc(id)}">${esc(id.slice(0, 18))}${id.length > 18 ? "…" : ""}</div></td>
-        <td><div class="path" title="${esc(project)}">${esc(shortPath(project, 36))}</div></td>
+        <td><div class="path" title="${esc(project)}">${esc(project ? projectName(project) : "—")}</div></td>
         <td><div class="chips">${chips}</div></td>
         <td class="num"><span class="tip-target" data-tip="${esc(fmt(r.calls) + " 次调用")}">${esc(compact(r.calls))}</span></td>
         <td class="num"><b class="tip-target" data-tip="${esc(fmt(r.total) + " tokens")}">${esc(compact(r.total))}</b></td>
@@ -1210,7 +1209,7 @@
       $("detail-meta").innerHTML = [
         `<span class="badge client" style="--badge-color:${clientColor(client)}">${esc(client)}</span>`,
         `<span class="conv-sub copy-id" id="detail-copy-id" title="点击复制完整会话 ID">${esc(id)}</span>`,
-        project ? `<span class="path" title="${esc(project)}">${esc(shortPath(project, 50))}</span>` : "",
+        project ? `<span class="path" title="${esc(project)}">${esc(projectName(project))}</span>` : "",
       ].join("");
       $("detail-copy-id").addEventListener("click", () => copyText(id, "已复制会话 ID"));
       const totals = calls.reduce((acc, c) => {

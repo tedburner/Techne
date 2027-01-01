@@ -881,6 +881,28 @@ class TokenUsageTestCase(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             self.assertEqual(tu.main(["annual", "1200", "--no-sync"]), 2)
 
+    def test_project_display_uses_basename(self):
+        from usage_annual import build_annual, render_annual_html, render_annual_markdown
+        from usage_report import build_payload, project_name, render_markdown
+
+        self.assertEqual(project_name("F:/proj/a"), "a")
+        self.assertEqual(project_name("F:/proj/a/"), "a")
+        self.assertEqual(project_name("C:\\work\\demo"), "demo")
+        self.assertEqual(project_name(""), "（未标注）")
+
+        payload = build_payload(self.store, {"bridge_policy": "dedupe"})
+        markdown = render_markdown(payload, "测试")
+        self.assertIn("| a |", markdown)
+        self.assertNotIn("F:/proj/a", markdown)
+
+        annual = build_annual(self.store, 2026)
+        annual_md = render_annual_markdown(annual)
+        self.assertIn("| a |", annual_md)
+        self.assertNotIn("F:/proj/", annual_md)
+        annual_html = render_annual_html(annual)
+        self.assertIn('<span class="name">a</span>', annual_html)
+        self.assertNotIn('<span class="name">F:/proj/', annual_html)
+
     def test_payload_heat_and_model_timeline(self):
         payload = build_payload(self.store, {"bridge_policy": "dedupe"})
         heat = payload["heat"]

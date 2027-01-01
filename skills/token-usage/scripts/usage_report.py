@@ -46,6 +46,15 @@ def short_path(path: str, limit: int = 44) -> str:
     return text[:keep] + "..." + text[-keep:]
 
 
+def project_name(path: str) -> str:
+    """Display only the final segment of a project path."""
+    text = (path or "").strip()
+    if not text:
+        return "（未标注）"
+    name = text.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    return name or text
+
+
 def cell(text, limit: int = 44) -> str:
     value = str(text if text not in (None, "") else "—").replace("|", "\\|").replace("\n", " ")
     return value if len(value) <= limit else value[:limit - 1] + "…"
@@ -214,7 +223,7 @@ def render_markdown(payload: dict, period: str = "") -> str:
     for r in payload["conversations"][:10]:
         rows.append([
             fmt_time(r.get("last_ts")), r["client"], cell(conversation_title(r), 32),
-            cell(short_path(r.get("project_path") or r.get("conversation_project") or "", 32), 32),
+            cell(project_name(r.get("project_path") or r.get("conversation_project") or ""), 32),
             cell(", ".join(r.get("models") or [])[:40], 32), human_num(r["calls"]), human_num(r["total"]),
         ])
     out.append(_table(["最近时间", "客户端", "会话", "项目", "模型", "调用", "合计"], rows))

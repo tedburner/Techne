@@ -8,7 +8,7 @@ from typing import List, Optional
 
 from usage_common import now_ms
 from usage_report import (
-    cell, conversation_title, fmt_cost, human_num, pct, short_path,
+    cell, conversation_title, fmt_cost, human_num, pct, project_name,
 )
 from usage_skills import analyze as analyze_skills
 
@@ -279,7 +279,7 @@ def render_annual_markdown(data: dict) -> str:
         rows.append(["最常用模型", "%s · %s 次调用 · %s Token" % (m["k"] or "（未知模型）", human_num(m["calls"]), human_num(m["total"]))])
     if data["by_project"]:
         p = data["by_project"][0]
-        rows.append(["使用最多项目", "%s · %s 次调用 · %s Token" % (cell(short_path(p["k"] or "（未标注）", 44), 44), human_num(p["calls"]), human_num(p["total"]))])
+        rows.append(["使用最多项目", "%s · %s 次调用 · %s Token" % (cell(project_name(p["k"]), 44), human_num(p["calls"]), human_num(p["total"]))])
     tc = data.get("top_conversation")
     if tc:
         rows.append(["最长会话", "%s · %s · %s 次调用" % (tc["client"], cell(tc["title"], 28), human_num(tc["calls"]))])
@@ -316,7 +316,7 @@ def render_annual_markdown(data: dict) -> str:
     lines += ["", "## 项目 Top 10", ""]
     jrows = []
     for r in data["by_project"][:10]:
-        jrows.append([cell(short_path(r["k"] or "（未标注）", 44), 44), human_num(r["calls"]),
+        jrows.append([cell(project_name(r["k"]), 44), human_num(r["calls"]),
                       human_num(r["conversations"]), human_num(r["total"]), fmt_cost(r.get("cost_est"))])
     lines.append(_table(["项目", "调用", "会话", "Token 合计", "估算费用"], jrows))
 
@@ -462,7 +462,7 @@ def render_annual_html(data: dict) -> str:
             add("最常用模型", "%s · %s" % (data["by_model"][0]["k"] or "（未知模型）", _compact(data["by_model"][0]["total"])))
         if data["by_project"]:
             p = data["by_project"][0]
-            add("使用最多项目", "%s · %s" % (short_path(p["k"] or "（未标注）", 26), _compact(p["total"])))
+            add("使用最多项目", "%s · %s" % (project_name(p["k"]), _compact(p["total"])))
         tc = data.get("top_conversation")
         if tc:
             add("最长会话", "%s · %s 次调用" % (tc["title"], human_num(tc["calls"])))
@@ -492,7 +492,7 @@ def render_annual_html(data: dict) -> str:
         model_table = ('<table><thead><tr><th>模型</th><th>供应商</th><th class="num">调用</th>'
                        '<th class="num">Token</th><th class="num">估算费用</th></tr></thead><tbody>%s</tbody></table>'
                        % "".join(model_rows))
-        project_items = [{"label": short_path(r["k"] or "（未标注）", 38), "share": r["total"], "value": _compact(r["total"]),
+        project_items = [{"label": project_name(r["k"]), "share": r["total"], "value": _compact(r["total"]),
                           "hint": "%s：%s 次调用 · %s Token" % (r["k"] or "（未标注）", human_num(r["calls"]), human_num(r["total"]))}
                          for r in data["by_project"][:10]]
 
