@@ -148,7 +148,7 @@
     },
     {
       "name": "my-skills-token-usage",
-      "description": "汇总本机 AI 客户端的 token 用量并按客户端、模型、会话、项目与日期统计（Claude Code、Codex、Antigravity、WorkBuddy、Qoder、OpenCode、ZCode、DeepSeek Harness、Alma），支持技能使用频率、明确调用、文件读取及轮次关联用量分析，增量同步到本地 SQLite 账本、Markdown/JSON 报表与零依赖本地看板；只读源日志、不联网、不存正文。",
+      "description": "汇总本机 AI 客户端的 token 用量并按客户端、模型、会话、项目与日期统计（Claude Code、Codex、Antigravity、WorkBuddy、Qoder、OpenCode、ZCode、DeepSeek Harness、Alma），支持技能使用频率、明确调用、文件读取及轮次关联用量分析，增量同步到本地 SQLite 账本、Markdown/JSON 报表、自包含 HTML 年度报告与零依赖本地看板；只读源日志、不联网、不存正文。",
       "version": "1.2.0",
       "category": "development",
       "source": "./skills/token-usage",

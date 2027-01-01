@@ -1,6 +1,6 @@
 ---
 name: token-usage
-description: 汇总本机 AI 客户端的 token 用量并按客户端、模型、会话、项目与日期统计（Claude Code、Codex、Antigravity、WorkBuddy、Qoder、OpenCode、ZCode、DeepSeek Harness、Alma），支持技能使用频率、明确调用、文件读取及轮次关联用量分析，增量同步到本地 SQLite 账本、Markdown/JSON 报表与零依赖本地看板；只读源日志、不联网、不存正文。
+description: 汇总本机 AI 客户端的 token 用量并按客户端、模型、会话、项目与日期统计（Claude Code、Codex、Antigravity、WorkBuddy、Qoder、OpenCode、ZCode、DeepSeek Harness、Alma），支持技能使用频率、明确调用、文件读取及轮次关联用量分析，增量同步到本地 SQLite 账本、Markdown/JSON 报表、自包含 HTML 年度报告与零依赖本地看板；只读源日志、不联网、不存正文。
 ---
 
 # Token Usage — 跨客户端用量汇总
@@ -55,6 +55,15 @@ python3 -B <skill-dir>/scripts/token_usage.py report --skill git-commit --json
 
 用户问技能使用频率、自然语言触发、重复检查或技能关联用量时用此入口。区分原生调用、读取技能文件和仅推断，报告覆盖范围。只把有调用或读取证据且仅有一个技能的轮次与 token 关联，避免把整段会话归给某个技能。读取或后续工具请求无法证明任务成功。历史结论与原文引用使用 session-ref。
 
+### 年度报告
+
+```bash
+python3 -B <skill-dir>/scripts/token_usage.py annual 2026
+python3 -B <skill-dir>/scripts/token_usage.py annual 2026 --out ~/token-2026.html
+```
+
+用户要年度总结、年度报告或全年用量复盘时用此入口。年份省略默认上一个完整自然年；输出年度总览、年度之最（最忙月、单日峰值、最活跃时段、最长连续使用、Top 客户端/模型/项目/会话）、12 个月趋势、时段分布、排行与上年对比（上年无记录时如实说明）。`--out` 另存自包含 HTML（无脚本、无外部资源，可离线打开、分享或打印），`--json` 输出结构化数据，`--no-sync` 跳过同步，`--bridge-policy` 同 `report`。
+
 ### 3. 本地看板
 
 ```bash
@@ -74,7 +83,7 @@ python3 -B <skill-dir>/scripts/token_usage.py serve --port 8787
 python3 -B <skill-dir>/scripts/token_usage.py install-cli
 ```
 
-- 安装后可直接运行 `token-usage sync`、`token-usage report --since 7d`、`token-usage serve --port 8787`，参数与脚本入口一致。
+- 安装后可直接运行 `token-usage sync`、`token-usage report --since 7d`、`token-usage annual 2026`、`token-usage serve --port 8787`，参数与脚本入口一致。
 - 启动器每次运行时按 `TOKEN_USAGE_SKILL_DIR`、安装时所在技能目录、各客户端技能目录的顺序定位技能副本，技能更新后无需重装；安装目录不在 PATH 时安装输出会提示。
 - `uninstall-cli` 只删除本工具生成的启动器；遇到同名手工文件会保留并报错。
 

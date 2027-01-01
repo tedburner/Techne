@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import http.client
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -825,6 +825,61 @@ class TokenUsageTestCase(unittest.TestCase):
         filters = filters_from_query({"since": ["last-year"], "until": ["last-year"]})
         self.assertEqual(filters["since"], stamp(year - 1, 1, 1))
         self.assertEqual(filters["until"], stamp(year, 1, 1))
+
+    def test_annual_report_markdown_json_and_html(self):
+        from datetime import datetime as _dt
+        from usage_annual import build_annual, default_year, render_annual_html, year_bounds
+
+        self.assertEqual(default_year(_dt(2027, 1, 1)), 2026)
+        self.assertEqual(default_year(_dt(2026, 12, 31)), 2025)
+        self.assertEqual(default_year(), _dt.now().year - 1)
+
+        with redirect_stdout(io.StringIO()) as buf:
+            self.assertEqual(tu.main(["annual", "2026", "--no-sync"]), 0)
+        markdown = buf.getvalue()
+        for heading in ("# 2026 年 Token 用量年度报告", "## 年度总览", "## 年度之最",
+                        "## 月度趋势", "## 与上年对比"):
+            self.assertIn(heading, markdown)
+        self.assertIn("| 调用 |", markdown)
+
+        with redirect_stdout(io.StringIO()) as jbuf:
+            self.assertEqual(tu.main(["annual", "2026", "--no-sync", "--json"]), 0)
+        payload = json.loads(jbuf.getvalue())
+        self.assertEqual(payload["year"], 2026)
+        since, until = year_bounds(2026)
+        expected = self.store.totals({"since": since, "until": until})
+        self.assertEqual(payload["totals"]["calls"], expected["calls"])
+        self.assertEqual(payload["totals"]["total"], expected["total"])
+        self.assertEqual(len(payload["monthly"]), 12)
+        self.assertEqual(len(payload["hourly"]), 6)
+        self.assertEqual(sum(m["calls"] for m in payload["monthly"]), payload["totals"]["calls"])
+        prev_since, prev_until = year_bounds(2025)
+        prev = self.store.totals({"since": prev_since, "until": prev_until})
+        self.assertTrue(payload["comparison"]["has_data"])
+        self.assertEqual(payload["comparison"]["calls"], prev["calls"])
+        self.assertTrue(payload["peak_day"]["day"].startswith("2026-12"))
+        self.assertGreater(payload["active_days"], 0)
+        self.assertIsInstance(payload["skills"], list)
+
+        out = self.root / "annual-2026.html"
+        with redirect_stdout(io.StringIO()) as obuf:
+            self.assertEqual(tu.main(["annual", "2026", "--no-sync", "--out", str(out)]), 0)
+        self.assertIn(str(out), obuf.getvalue())
+        html = out.read_text(encoding="utf-8")
+        self.assertIn("2026 年 Token 年度报告", html)
+        self.assertIn('class="bar"', html)
+        self.assertNotIn("<script", html.lower())
+        self.assertNotIn("http", html)  # 自包含，不引用外部资源
+
+        empty = render_annual_html(build_annual(self.store, 2020, now=_dt(2027, 1, 1)))
+        self.assertIn("暂无记录", empty)
+
+        with redirect_stdout(io.StringIO()) as ebuf:
+            self.assertEqual(tu.main(["annual", "2020", "--no-sync"]), 0)
+        self.assertIn("该年度没有调用记录", ebuf.getvalue())
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(tu.main(["annual", "1200", "--no-sync"]), 2)
 
     def test_payload_heat_and_model_timeline(self):
         payload = build_payload(self.store, {"bridge_policy": "dedupe"})

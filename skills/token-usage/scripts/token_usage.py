@@ -14,6 +14,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from usage_cli import cmd_install_cli, cmd_uninstall_cli  # noqa: E402
+from usage_annual import build_annual, render_annual_html, render_annual_markdown  # noqa: E402
 from usage_common import now_ms  # noqa: E402
 from usage_report import build_payload, render_markdown  # noqa: E402
 from usage_store import Store  # noqa: E402
@@ -171,6 +172,46 @@ def cmd_report(args) -> int:
     return 0
 
 
+def cmd_annual(args) -> int:
+    store = Store()
+    try:
+        warnings = []
+        if not args.no_sync:
+            stats = run_sync(store)
+            warnings = stats.get("errors") or []
+        try:
+            payload = build_annual(store, args.year, bridge_policy=args.bridge_policy)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    finally:
+        store.close()
+    out_path = None
+    if args.out:
+        out_path = Path(args.out).expanduser()
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(render_annual_html(payload), encoding="utf-8")
+        except OSError as exc:
+            print("无法写入 HTML 报告：%s" % exc, file=sys.stderr)
+            return 1
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    for err in warnings[:5]:
+        print("  [WARN] %s" % err, file=sys.stderr)
+    if out_path is not None:
+        totals = payload["totals"]
+        print("年度报告已写入：%s" % out_path)
+        print("%d 年：调用 %s 次 · 会话 %s 个 · Token %s · 估算费用 %s" % (
+            payload["year"], "{:,}".format(int(totals["calls"])), "{:,}".format(int(totals["conversations"])),
+            "{:,}".format(int(totals["total"])),
+            ("$%.2f" % totals["cost_est"]) if totals.get("priced_calls") else "—"))
+    else:
+        print(render_annual_markdown(payload))
+    return 0
+
+
 def cmd_serve(args) -> int:
     from usage_web import serve
     store = Store()
@@ -227,6 +268,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--interval", type=float, default=3.0,
                          help="检查客户端新落盘记录的间隔秒数（默认 3，最小 0.5）")
     p_serve.set_defaults(func=cmd_serve)
+
+    p_annual = sub.add_parser("annual", help="生成年度报告（默认上一个完整自然年，可输出 HTML）")
+    p_annual.add_argument("year", nargs="?", type=int, help="年份，如 2026（默认上一个完整自然年）")
+    p_annual.add_argument("--out", help="写入自包含 HTML 报告的路径")
+    p_annual.add_argument("--json", action="store_true", help="输出 JSON")
+    p_annual.add_argument("--no-sync", action="store_true", help="不先同步，直接查询账本")
+    p_annual.add_argument("--bridge-policy", choices=("dedupe", "count", "exclude"), default="dedupe",
+                          help="ACP 桥接记录策略：dedupe=上游有原生记录则跳过（默认），count=全部计入，exclude=全部排除")
+    p_annual.set_defaults(func=cmd_annual)
 
     p_install = sub.add_parser("install-cli", help="安装全局 token-usage 命令（默认写入 ~/.local/bin）")
     p_install.add_argument("--dir", help="命令安装目录（默认 ~/.local/bin 或 TOKEN_USAGE_BIN_DIR）")

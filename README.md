@@ -173,6 +173,7 @@ python -B skills/session-ref/scripts/session_ref.py install-hooks --client codex
 python -B skills/token-usage/scripts/token_usage.py report --since 30d
 python -B skills/token-usage/scripts/token_usage.py report --by skill
 python -B skills/token-usage/scripts/token_usage.py report --skill git-commit --json
+python -B skills/token-usage/scripts/token_usage.py annual 2026 --out ~/token-2026.html  # 年度报告（自包含 HTML）
 python -B skills/token-usage/scripts/token_usage.py serve
 python -B skills/token-usage/scripts/token_usage.py install-cli  # 安装全局 token-usage 命令（写入 ~/.local/bin）
 ```
