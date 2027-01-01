@@ -17,7 +17,7 @@ Techne（古希腊语 τέχνη，技艺）——个人 Agent 工具仓库，�
 | <img src="docs/logo/janitor.png" width="28" height="28" align="center" alt=""> Janitor 项目清道夫 | `/janitor` | 开发与交接收尾，清理代码残留与局部技术债，同步文档和项目规则，支持跨目录盘点、记忆整理、只读审计与授权清场 |
 | <img src="docs/logo/maestro.png" width="28" height="28" align="center" alt=""> Maestro 指挥家 | `/maestro` | 跨平台编排多模型 CLI 协作与编码派活，内置 5 大原生后端与 ACP 协议，支持场景会诊、Lanes 路由、多阶段派活、工作区隔离与主控验收 |
 | <img src="docs/logo/session-ref.png" width="28" height="28" align="center" alt=""> Session Ref 会话引用 | `/session-ref` | 跨客户端按标题搜索并引用本地历史会话，以 `agent:标题`（如 `claude:hello`）展示；支持技能入口与 Claude Code / Codex / Antigravity Hook 自动解析 `@agent:标题`，只读回源，支持歧义提示、历史索引脱敏、一次性迁移与空文件保护 |
-| <img src="docs/logo/token-usage.png" width="28" height="28" align="center" alt=""> Token Usage 用量汇总 | `/token-usage` | 汇总本机各 AI 客户端的 token 用量，按客户端、模型、会话、项目与日期输出报表和本地看板，支持技能调用与读取分析、按轮次刷新、ACP 去重与定价覆盖率 |
+| <img src="docs/logo/token-usage.png" width="28" height="28" align="center" alt=""> Token Usage 用量汇总 | `/token-usage` | 汇总本机各 AI 客户端的 token 用量，按客户端、模型、会话、项目与日期输出报表和本地看板，支持技能调用与读取分析、按轮次刷新、ACP 去重与定价覆盖率，可安装为全局 CLI 命令 |
 
 ---
 
@@ -174,6 +174,7 @@ python -B skills/token-usage/scripts/token_usage.py report --since 30d
 python -B skills/token-usage/scripts/token_usage.py report --by skill
 python -B skills/token-usage/scripts/token_usage.py report --skill git-commit --json
 python -B skills/token-usage/scripts/token_usage.py serve
+python -B skills/token-usage/scripts/token_usage.py install-cli  # 安装全局 token-usage 命令（写入 ~/.local/bin）
 ```
 
 看板可切换「用量总览」和「技能分析」。技能页分别统计明确调用与技能文件读取，按客户端和活跃日查看使用情况。同轮多技能和仅语义推断的轮次不分配 token。详见[统计口径](skills/token-usage/references/metrics.md)。首次升级会重新分析本地日志，源文件不可用时保留历史数据。

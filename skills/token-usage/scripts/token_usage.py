@@ -13,6 +13,7 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+from usage_cli import cmd_install_cli, cmd_uninstall_cli  # noqa: E402
 from usage_common import now_ms  # noqa: E402
 from usage_report import build_payload, render_markdown  # noqa: E402
 from usage_store import Store  # noqa: E402
@@ -219,6 +220,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--interval", type=float, default=3.0,
                          help="检查客户端新落盘记录的间隔秒数（默认 3，最小 0.5）")
     p_serve.set_defaults(func=cmd_serve)
+
+    p_install = sub.add_parser("install-cli", help="安装全局 token-usage 命令（默认写入 ~/.local/bin）")
+    p_install.add_argument("--dir", help="命令安装目录（默认 ~/.local/bin 或 TOKEN_USAGE_BIN_DIR）")
+    p_install.add_argument("--json", action="store_true")
+    p_install.set_defaults(func=cmd_install_cli)
+
+    p_uninstall = sub.add_parser("uninstall-cli", help="卸载全局 token-usage 命令")
+    p_uninstall.add_argument("--dir", help="命令所在目录（默认 ~/.local/bin 或 TOKEN_USAGE_BIN_DIR）")
+    p_uninstall.add_argument("--json", action="store_true")
+    p_uninstall.set_defaults(func=cmd_uninstall_cli)
     return parser
 
 

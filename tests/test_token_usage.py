@@ -2,6 +2,7 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1101,6 +1102,62 @@ class TokenUsageTestCase(unittest.TestCase):
         with mock.patch.dict(os.environ, {"TOKEN_USAGE_HOME": str(self.root / "custom")}):
             from usage_common import usage_home
             self.assertEqual(usage_home(), self.root / "custom")
+
+
+class CliLauncherTests(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="tu-cli-")
+        self.addCleanup(self._tmp.cleanup)
+        self.bin = Path(self._tmp.name) / "bin"
+
+    def _run(self, *argv):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = tu.main(list(argv))
+        return code, buf.getvalue()
+
+    def test_install_creates_runnable_launcher_and_keeps_on_repeat(self):
+        code, out = self._run("install-cli", "--dir", str(self.bin), "--json")
+        self.assertEqual(code, 0, out)
+        payload = json.loads(out)
+        target = Path(payload["path"])
+        self.assertEqual(payload["action"], "install")
+        self.assertTrue(target.is_file())
+        self.assertTrue(os.access(target, os.X_OK))
+        self.assertIn("techne-token-usage-cli", target.read_text(encoding="utf-8"))
+        proc = subprocess.run([str(target), "--help"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("token-usage", proc.stdout)
+        code, out = self._run("install-cli", "--dir", str(self.bin), "--json")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["action"], "keep")
+        self.assertEqual(payload["skill"], str(ROOT / "skills" / "token-usage"))
+
+    def test_install_preserves_foreign_command(self):
+        self.bin.mkdir(parents=True)
+        target = self.bin / "token-usage"
+        target.write_text("#!/bin/sh\necho custom\n", encoding="utf-8")
+        code, out = self._run("install-cli", "--dir", str(self.bin), "--json")
+        self.assertEqual(code, 1)
+        self.assertIn("error", json.loads(out))
+        self.assertEqual(target.read_text(encoding="utf-8"), "#!/bin/sh\necho custom\n")
+        code, out = self._run("uninstall-cli", "--dir", str(self.bin), "--json")
+        self.assertEqual(code, 1)
+        self.assertTrue(target.is_file())
+
+    def test_uninstall_removes_only_managed_launcher(self):
+        code, out = self._run("install-cli", "--dir", str(self.bin))
+        self.assertEqual(code, 0, out)
+        code, out = self._run("uninstall-cli", "--dir", str(self.bin), "--json")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["action"], "remove")
+        self.assertFalse((self.bin / "token-usage").exists())
+        code, out = self._run("uninstall-cli", "--dir", str(self.bin), "--json")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["action"], "absent")
 
 
 if __name__ == "__main__":

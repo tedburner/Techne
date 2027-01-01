@@ -66,7 +66,19 @@ python3 -B <skill-dir>/scripts/token_usage.py serve --port 8787
 - 看板运行期间默认自动汇总：后台线程每 3 秒检查来源签名，发现客户端落盘的新轮次数据就增量同步，并通过 SSE 推送给页面自动刷新（打开中的会话抽屉同步更新）；「同步数据」按钮保留用于手动触发。
 - `--interval 5` 调整检查间隔（最小 0.5 秒）；`--no-watch` 关闭自动汇总退回手动模式；`--no-open` 不弹浏览器，`--no-sync` 启动时不先同步一次。
 
-### 4. 技能入口（`/token-usage` 或自然语言）
+### 4. 全局命令（可选）
+
+要把 `token-usage` 当作全局命令在任意目录直接运行，先安装启动器（默认写入 `~/.local/bin/token-usage`，可用 `--dir` 或环境变量 `TOKEN_USAGE_BIN_DIR` 覆盖）：
+
+```bash
+python3 -B <skill-dir>/scripts/token_usage.py install-cli
+```
+
+- 安装后可直接运行 `token-usage sync`、`token-usage report --since 7d`、`token-usage serve --port 8787`，参数与脚本入口一致。
+- 启动器每次运行时按 `TOKEN_USAGE_SKILL_DIR`、安装时所在技能目录、各客户端技能目录的顺序定位技能副本，技能更新后无需重装；安装目录不在 PATH 时安装输出会提示。
+- `uninstall-cli` 只删除本工具生成的启动器；遇到同名手工文件会保留并报错。
+
+### 5. 技能入口（`/token-usage` 或自然语言）
 
 1. 用户问“用了多少 token / 哪个客户端或模型最多 / 某次对话花了多少”：先运行 `report --json`（未指定时间时用全部并说明范围），不要先手工扫日志。
 2. 根据返回的 `totals`、`by_client`、`by_model`、`conversations` 作答；金额区分“估算费用”和“客户端上报”，同时报告 `unpriced_tokens` 和 `unknown_model_tokens`，区分模型缺失和未匹配价目。检查 `sync_errors`，提示可能过期的记录。
