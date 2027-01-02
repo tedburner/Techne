@@ -42,7 +42,7 @@ skills/<技能名>/
 - `.claude-plugin/marketplace.json`、`.agents/plugins/marketplace.json`、`.codex-plugin/plugin.json` 与根目录 `plugin.json` 均为生成产物，禁止手改；修改 `VERSION` 或 `SKILL.md` frontmatter 后运行 `python3 -B scripts/build_metadata.py`（或 `make regenerate`）重新生成。
 - `skills/RESOLVER.md` 维护全部技能的路由、消歧与串联关系，与 `README.md`、`AGENTS.md` 技能表共同接受 `scripts/validate_skills.py` 校验。
 - 两端共享的日志处理函数维护在 `skills/session-ref/scripts/techne_sources.py`。修改后执行 `python -B scripts/build_metadata.py` 同步 token-usage 的独立安装副本，禁止手改生成副本。
-- 技能持久数据统一放在 `~/.techne/<技能名>/`（`TECHNE_HOME` 可覆盖），例如 `~/.techne/session-ref/index.db`、`~/.techne/token-usage/usage.db`，不再各自在用户目录下开点目录。
+- 技能持久数据、配置与中间日志统一放在 `~/.techne/<技能名>/`（`TECHNE_HOME` 可覆盖），例如 `~/.techne/session-ref/`、`~/.techne/token-usage/`、`~/.techne/maestro/`、`~/.techne/autopilot/`、`~/.techne/article-translate/`、`~/.techne/s3-upload/`，不再各自在用户目录、`~/.config/`、系统临时目录或仓库 `.git/` 下散落。
 - `packaging.allowlist` 为默认拒绝的发布白名单，由 `scripts/package_skills.py` 校验并打包。
 
 ## 维护安装器

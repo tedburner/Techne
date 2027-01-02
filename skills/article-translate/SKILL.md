@@ -22,7 +22,7 @@ description: 面向文章与长文的高质量三步式精译工作流（定调�
 ### 步骤 1 — 判定长度与交付模式
 
 - 原文明显很短（≤ 10 段且明显不足 1500 词 / 2000 字）→ 走 **标准/短文内联路径**，直接进步骤 2。
-- 否则，若原文为粘贴文本，先写入独立临时目录（如 `<work_dir>/source.md`，避免污染用户当前目录），再运行[跨平台辅助脚本](scripts/translate_helper.py)（替换 `<skill-dir>`，按环境将 `python` 替换为 `python3`）：
+- 否则，若原文为粘贴文本，先用 `init` 在 `~/.techne/article-translate/`（`TECHNE_HOME` / `ARTICLE_TRANSLATE_HOME` 可覆盖）下初始化工作目录并写入 `<work_dir>/source.md`（避免污染用户当前目录），再运行[跨平台辅助脚本](scripts/translate_helper.py)（替换 `<skill-dir>`，按环境将 `python` 替换为 `python3`）：
   ```text
   python "<skill-dir>/scripts/translate_helper.py" stats "<source_file>"
   ```

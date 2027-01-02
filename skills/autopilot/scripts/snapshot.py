@@ -1,5 +1,6 @@
 """Read-only project state snapshot for Autopilot recovery (Git, Autopilot, Shipyard, Maestro)."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,24 @@ import subprocess
 import sys
 
 OP_MARKERS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer")
+
+
+def techne_home():
+    env = os.environ.get("TECHNE_HOME")
+    return Path(env).expanduser() if env else Path.home() / ".techne"
+
+
+def autopilot_home():
+    env = os.environ.get("AUTOPILOT_HOME")
+    return Path(env).expanduser() if env else techne_home() / "autopilot"
+
+
+def worktree_key(git_dir):
+    resolved = Path(git_dir).resolve()
+    raw_name = resolved.parent.name if resolved.name == ".git" else resolved.name
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw_name).strip("-")[:32] or "repo"
+    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:12]
+    return f"{slug}-{digest}"
 
 
 def git_run(root, *args, check=True):
@@ -46,42 +65,47 @@ def collect_git(root):
 
 
 def collect_autopilot(git_dir, head, branch, run_filter=None):
-    base = git_dir / "techne-autopilot"
-    if not base.is_dir() or base.is_symlink():
-        return []
+    bases = [autopilot_home() / worktree_key(git_dir), git_dir / "techne-autopilot"]
+    seen = set()
     runs = []
-    for entry in sorted(base.iterdir()):
-        if not entry.is_dir() or entry.is_symlink():
+    for base in bases:
+        if not base.is_dir() or base.is_symlink():
             continue
-        if run_filter and entry.name != run_filter:
-            continue
-        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", entry.name):
-            continue
-        latest = max(entry.glob("[0-9]*.json"), default=None)
-        if latest is None:
-            continue
-        try:
-            state = json.loads(latest.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            runs.append({"run": entry.name, "error": "unreadable checkpoint"})
-            continue
-        tasks = state.get("tasks") or {}
-        stuck_tasks = sorted(tid for tid, t in tasks.items() if isinstance(t, dict) and t.get("status") == "stuck")
-        item = {
-            "run": entry.name,
-            "status": state.get("status"),
-            "round": state.get("round"),
-            "limit": state.get("limit"),
-            "revision": state.get("revision"),
-            "goal": state.get("goal"),
-            "next": state.get("next", ""),
-            "baselineChanged": (state.get("head"), state.get("branch")) != (head, branch),
-        }
-        if state.get("taskLimit") is not None:
-            item["taskLimit"] = state["taskLimit"]
-        if stuck_tasks:
-            item["stuckTasks"] = stuck_tasks
-        runs.append(item)
+        for entry in sorted(base.iterdir()):
+            if not entry.is_dir() or entry.is_symlink():
+                continue
+            if entry.name in seen:
+                continue
+            if run_filter and entry.name != run_filter:
+                continue
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", entry.name):
+                continue
+            latest = max(entry.glob("[0-9]*.json"), default=None)
+            if latest is None:
+                continue
+            seen.add(entry.name)
+            try:
+                state = json.loads(latest.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                runs.append({"run": entry.name, "error": "unreadable checkpoint"})
+                continue
+            tasks = state.get("tasks") or {}
+            stuck_tasks = sorted(tid for tid, t in tasks.items() if isinstance(t, dict) and t.get("status") == "stuck")
+            item = {
+                "run": entry.name,
+                "status": state.get("status"),
+                "round": state.get("round"),
+                "limit": state.get("limit"),
+                "revision": state.get("revision"),
+                "goal": state.get("goal"),
+                "next": state.get("next", ""),
+                "baselineChanged": (state.get("head"), state.get("branch")) != (head, branch),
+            }
+            if state.get("taskLimit") is not None:
+                item["taskLimit"] = state["taskLimit"]
+            if stuck_tasks:
+                item["stuckTasks"] = stuck_tasks
+            runs.append(item)
     return runs
 
 

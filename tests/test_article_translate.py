@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -481,6 +482,27 @@ class ArticleTranslateHelperTests(unittest.TestCase):
             self.assertTrue(any("<style>\n#selector { color: red; }\n</style>" in c for c in chunks))
             # Atomic write leaves no stray .tmp files
             self.assertEqual(list(work_dir.glob("*.tmp")), [])
+
+    def test_default_work_dir_under_techne_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            techne_home = Path(tmp) / "techne"
+            env = {**os.environ, "TECHNE_HOME": str(techne_home)}
+            env.pop("ARTICLE_TRANSLATE_HOME", None)
+            res = subprocess.run(
+                [sys.executable, "-B", str(HELPER), "init"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            work_dir = Path(json.loads(res.stdout)["work_dir"])
+            expected_root = (techne_home / "article-translate").resolve()
+            self.assertEqual(work_dir.resolve().parent, expected_root)
+            self.assertTrue((work_dir / ".translate-work-marker").is_file())
+            clean = run_helper("cleanup", str(work_dir))
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            self.assertFalse(work_dir.exists())
 
 
 if __name__ == "__main__":

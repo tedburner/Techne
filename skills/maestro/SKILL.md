@@ -54,7 +54,7 @@ python "<skill-dir>/scripts/maestro.py" show
 
 ## 模式一：轻量多模型协作（Scenes）
 
-内置 6 个场景（位于 `scenes/`，用户可在 `~/.config/maestro/scenes/` 放自定义 `.md` 覆盖或扩展）：
+内置 6 个场景（位于 `scenes/`，用户可在 `~/.techne/maestro/scenes/` 放自定义 `.md` 覆盖或扩展）：
 
 - `plan`（只读）：独立出方案。**不要把你的方案喂给对方**，各自独立构思后由你对照核实并合成。
 - `check`（只读，最多 2 轮）：帮我看方案。把方案全文、目标与已排除做法交给对方挑事实出入和风险。

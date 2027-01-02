@@ -1,6 +1,6 @@
 # 长文分块工作流（长文强制执行）
 
-使用独立临时目录保存中间产物（优先使用系统临时目录或 `.translate-work`）：
+使用 `~/.techne/article-translate/` 下的独立工作目录保存中间产物（`TECHNE_HOME` / `ARTICLE_TRANSLATE_HOME` 可覆盖；省略 `<work_dir>` 运行 `init` 或 `split` 时自动创建，也可显式传入路径）：
 
 - **A1 术语表与难点分析** `glossary.md`：记录 `style`、`audience`、`country`、反复出现的术语映射（每行 `原文 → 译名`，可附 `| 别名: 简称, 变体` 与 `| 禁用: 误译1, 误译2`），以及全篇需统一的**隐喻/习语译法**与**背景理解难点**。
 - **A2 确定性切块**：用脚本在标题、段落、表格与代码块边界切分（自动分离可选的 YAML Frontmatter 到 `frontmatter.md`，永不拆断代码块或孤立标题，并自动初始化安全清理标记与 `chunks.md`）：

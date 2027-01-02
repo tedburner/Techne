@@ -1,6 +1,7 @@
 """Local, append-only round checkpoints. No commands are executed from saved data."""
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,24 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+
+def techne_home():
+    env = os.environ.get("TECHNE_HOME")
+    return Path(env).expanduser() if env else Path.home() / ".techne"
+
+
+def autopilot_home():
+    env = os.environ.get("AUTOPILOT_HOME")
+    return Path(env).expanduser() if env else techne_home() / "autopilot"
+
+
+def worktree_key(git_dir):
+    resolved = Path(git_dir).resolve()
+    raw_name = resolved.parent.name if resolved.name == ".git" else resolved.name
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw_name).strip("-")[:32] or "repo"
+    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:12]
+    return f"{slug}-{digest}"
 
 
 def git_cmd(*args):
@@ -36,8 +55,14 @@ def save(directory, state):
 def run(args):
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", args.run):
         raise ValueError("use a lowercase run id with digits, hyphens or underscores")
-    directory = Path(git("--absolute-git-dir")) / "techne-autopilot" / args.run
-    if directory.is_symlink() or directory.parent.is_symlink():
+    git_dir = Path(git("--absolute-git-dir")).resolve()
+    base = autopilot_home()
+    wt_dir = base / worktree_key(git_dir)
+    directory = wt_dir / args.run
+    legacy = git_dir / "techne-autopilot" / args.run
+    if args.action != "init" and not directory.exists() and legacy.is_dir():
+        directory = legacy
+    if directory.is_symlink() or directory.parent.is_symlink() or base.is_symlink():
         raise ValueError("refusing symlinked checkpoint directory")
     head = git("--verify", "HEAD")
     branch = git("--abbrev-ref", "HEAD")

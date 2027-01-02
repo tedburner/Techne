@@ -276,6 +276,44 @@ class MaestroTests(unittest.TestCase):
         self.assertEqual(r_trusted.returncode, 0, r_trusted.stderr)
         self.assertEqual(json.loads(r_trusted.stdout)["source"], "project")
 
+    def test_techne_home_default_runs_and_legacy_migration(self):
+        techne_home = self.base / "techne-home"
+        xdg_home = self.base / "xdg-config"
+        legacy_dir = xdg_home / "maestro"
+        legacy_dir.mkdir(parents=True)
+        script = make_exec(
+            self.base / "migrated-claude.py",
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "sys.stdin.read()\n"
+            "print(json.dumps({'result': 'MIGRATED_OK', 'session_id': 'sess-mig'}))\n",
+        )
+        legacy_cfg = {
+            "version": 1,
+            "members": {"m-legacy": {"kind": "claude", "cmd": [sys.executable, str(script)]}},
+            "tested": {},
+            "scenes": {},
+            "lanes": {},
+            "agents": {},
+        }
+        (legacy_dir / "config.json").write_text(json.dumps(legacy_cfg), encoding="utf-8")
+
+        env = {
+            "TECHNE_HOME": str(techne_home),
+            "XDG_CONFIG_HOME": str(xdg_home),
+            "MAESTRO_CONFIG": "",
+            "MAESTRO_HOME": "",
+        }
+        r = run_maestro(["run", "ask", str(self.repo), "测试迁移与日志位置", "--to", "m-legacy", "--json"], env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = json.loads(r.stdout)
+        self.assertEqual(res["finalMessage"], "MIGRATED_OK")
+        self.assertTrue((techne_home / "maestro" / "config.json").is_file())
+        self.assertTrue((legacy_dir / "config.json").is_file())
+        runs_root = str((techne_home / "maestro" / "runs").resolve())
+        self.assertTrue(str(Path(res["logPath"]).resolve()).startswith(runs_root))
+        self.assertTrue(str(Path(res["resultPath"]).resolve()).startswith(runs_root))
+
 
 if __name__ == "__main__":
     unittest.main()

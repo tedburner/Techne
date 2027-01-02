@@ -6,7 +6,7 @@
 
 ```text
 python -m venv .venv
-python -c "from pathlib import Path; p=Path.home()/'.config/s3-upload/config.json'; p.parent.mkdir(parents=True, exist_ok=True); p.touch(mode=0o600, exist_ok=False); p.write_bytes(Path('config.example.json').read_bytes())"
+python -c "from pathlib import Path; p=Path.home()/'.techne/s3-upload/config.json'; p.parent.mkdir(parents=True, exist_ok=True); p.touch(mode=0o600, exist_ok=False); p.write_bytes(Path('config.example.json').read_bytes())"
 ```
 
 激活环境后执行 `python -m pip install -r requirements.txt`。PowerShell 使用 `.\.venv\Scripts\Activate.ps1`，bash/zsh 使用 `source .venv/bin/activate`。已有虚拟环境可直接使用对应解释器，不必重新安装。优先使用环境变量，不把凭据粘贴到对话或仓库。

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,23 @@ import shutil
 import tempfile
 
 MARKER_NAME = ".translate-work-marker"
+
+
+def techne_home() -> Path:
+    env = os.environ.get("TECHNE_HOME")
+    return Path(env).expanduser() if env else Path.home() / ".techne"
+
+
+def article_translate_home() -> Path:
+    env = os.environ.get("ARTICLE_TRANSLATE_HOME")
+    return Path(env).expanduser() if env else techne_home() / "article-translate"
+
+
+def _allocate_work_dir() -> Path:
+    root = article_translate_home()
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    return Path(tempfile.mkdtemp(prefix=f"work-{stamp}-{os.getpid()}-", dir=root))
 
 FRONTMATTER_RE = re.compile(r"\A(---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z))", re.S)
 FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
@@ -631,7 +649,8 @@ def _ensure_work_dir(work_dir: Path) -> Path:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    work_dir = _ensure_work_dir(Path(args.work_dir))
+    target = Path(args.work_dir) if args.work_dir else _allocate_work_dir()
+    work_dir = _ensure_work_dir(target)
     print(json.dumps({"ok": True, "work_dir": str(work_dir)}, ensure_ascii=False))
     return 0
 
@@ -652,7 +671,8 @@ def cmd_split(args: argparse.Namespace) -> int:
     if not src_path.is_file():
         print(json.dumps({"ok": False, "error": f"Source file not found: {src_path}"}, ensure_ascii=False))
         return 1
-    work_dir = _ensure_work_dir(Path(args.work_dir))
+    target = Path(args.work_dir) if args.work_dir else _allocate_work_dir()
+    work_dir = _ensure_work_dir(target)
     raw = src_path.read_text(encoding="utf-8")
     frontmatter, body = split_frontmatter(raw)
 
@@ -1028,7 +1048,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_init = sub.add_parser("init", help="Initialize a temporary working directory.")
-    p_init.add_argument("work_dir")
+    p_init.add_argument("work_dir", nargs="?", default=None, help="Optional work dir (default: ~/.techne/article-translate/work-*)")
     p_init.set_defaults(func=cmd_init)
 
     p_stats = sub.add_parser("stats", help="Analyze source file length and structure.")
@@ -1037,7 +1057,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_split = sub.add_parser("split", help="Split Markdown into safe block-boundary chunks.")
     p_split.add_argument("source_file")
-    p_split.add_argument("work_dir")
+    p_split.add_argument("work_dir", nargs="?", default=None, help="Optional work dir (default: ~/.techne/article-translate/work-*)")
     p_split.add_argument("--max-words", type=int, default=700)
     p_split.add_argument("--max-cjk", type=int, default=1000)
     p_split.set_defaults(func=cmd_split)

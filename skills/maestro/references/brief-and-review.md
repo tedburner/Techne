@@ -39,7 +39,7 @@
 
 ## 二、结构化结果契约（`result.json`）
 
-每次执行 `maestro.py run` 都会在 `--out-dir`（默认位于系统临时目录 `maestro-runs/` 下）原子写入 `result.json`：
+每次执行 `maestro.py run` 都会在 `--out-dir`（默认位于 `~/.techne/maestro/runs/` 下，`TECHNE_HOME` / `MAESTRO_HOME` 可覆盖）原子写入 `result.json` 与 `run.log`：
 
 - `schema`: `"maestro.result.v1"`
 - `status`: `"completed"` / `"guard_triggered"` / `"failed"`

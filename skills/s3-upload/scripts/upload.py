@@ -13,7 +13,22 @@ from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
 
 
-DEFAULT_CONFIG = Path.home() / ".config" / "s3-upload" / "config.json"
+DEFAULT_CONFIG = Path.home() / ".techne" / "s3-upload" / "config.json"
+
+
+def default_config_path():
+    env_home = os.environ.get("S3_UPLOAD_HOME")
+    if env_home:
+        return Path(env_home).expanduser() / "config.json"
+    techne_env = os.environ.get("TECHNE_HOME")
+    base = Path(techne_env).expanduser() if techne_env else Path.home() / ".techne"
+    primary = base / "s3-upload" / "config.json"
+    if primary.exists():
+        return primary
+    legacy = Path.home() / ".config" / "s3-upload" / "config.json"
+    if legacy.exists():
+        return legacy
+    return primary
 
 
 def text_field(settings, field):
@@ -306,7 +321,12 @@ def main():
         description="Delete one object from a configured bucket." if delete else __doc__,
         epilog=None if delete else "Use %(prog)s delete --help to see the object deletion options.",
     )
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help=f"JSON config (default: {DEFAULT_CONFIG})")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="JSON config (default: ~/.techne/s3-upload/config.json; TECHNE_HOME / S3_UPLOAD_HOME可覆盖)",
+    )
     parser.add_argument("--profile", help="Storage profile; defaults to default_profile in config")
     parser.add_argument("--dry-run", action="store_true", help="Show targets without loading credentials or making requests")
     parser.add_argument("--expect-plan", help="Require this exact plan_id from a JSON dry-run")
@@ -332,7 +352,8 @@ def main():
         args.batch_id = args.batch_id or uuid4().hex
 
     try:
-        name, profile = load_profile(args.config.expanduser(), args.profile)
+        cfg_path = args.config.expanduser() if args.config is not None else default_config_path()
+        name, profile = load_profile(cfg_path, args.profile)
         objects = [(None, plan_delete(args, name, profile))] if delete else plan_uploads(args, name, profile)
         digest = plan_id(profile, objects, delete)
         if args.expect_plan is not None and digest != args.expect_plan:

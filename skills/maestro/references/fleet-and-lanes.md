@@ -9,8 +9,8 @@
 | 优先级 | 作用域 | 路径 | 说明 |
 |---|---|---|---|
 | 1（最高） | 项目级（`project`） | `<git-root>/.maestro/config.json` | 仅放 `lanes`，不允许 `agents`；整条 Lane 覆盖全局；受本地 SHA-256 信任哈希保护 |
-| 2 | 全局席位覆盖（`global:<agent>`） | `~/.config/maestro/config.json` 的 `agents.<identity>.lanes` | 当你在多个主控客户端（如 Claude Code、Cursor、Antigravity）间切换时，可按席位差异化覆盖 |
-| 3 | 全局共享（`global`） | `~/.config/maestro/config.json` 的 `lanes` | 默认所有席位共享 |
+| 2 | 全局席位覆盖（`global:<agent>`） | `~/.techne/maestro/config.json` 的 `agents.<identity>.lanes` | 当你在多个主控客户端（如 Claude Code、Cursor、Antigravity）间切换时，可按席位差异化覆盖 |
+| 3 | 全局共享（`global`） | `~/.techne/maestro/config.json` 的 `lanes` | 默认所有席位共享 |
 
 > **信任门禁（Fail Closed）**：项目目录中的 `.maestro/config.json` 若来自外部克隆或被手工编辑，其内容哈希会与 `<git-dir>/maestro/project-config.sha256` 不匹配，脚本会直接拒绝调度，直到你审阅文件、经用户确认后执行：
 > `python "<skill-dir>/scripts/maestro.py" lane approve --cwd <仓库目录>`

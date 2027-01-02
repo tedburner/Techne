@@ -96,3 +96,23 @@ class Upload(unittest.TestCase):
         self.assertIn("second.txt", error)
         self.assertIn("Not attempted", error)
         self.assertEqual(self.client.upload_fileobj.call_count, 2)
+
+    def test_default_config_under_techne_home_with_legacy_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            techne_home = Path(tmp) / "techne"
+            legacy_cfg = fake_home / ".config" / "s3-upload" / "config.json"
+            primary_cfg = techne_home / "s3-upload" / "config.json"
+            with patch.object(Path, "home", return_value=fake_home), patch.dict(
+                "os.environ", {"TECHNE_HOME": str(techne_home)}, clear=False
+            ):
+                # Default points to TECHNE_HOME/s3-upload/config.json when neither exists
+                self.assertEqual(UPLOAD["default_config_path"](), primary_cfg)
+                # Falls back to legacy ~/.config/s3-upload/config.json when only legacy exists
+                legacy_cfg.parent.mkdir(parents=True)
+                legacy_cfg.write_text("{}", encoding="utf-8")
+                self.assertEqual(UPLOAD["default_config_path"](), legacy_cfg)
+                # Prefers TECHNE_HOME/s3-upload/config.json once present
+                primary_cfg.parent.mkdir(parents=True)
+                primary_cfg.write_text("{}", encoding="utf-8")
+                self.assertEqual(UPLOAD["default_config_path"](), primary_cfg)

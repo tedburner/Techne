@@ -219,21 +219,87 @@ def say(message: str) -> None:
 
 # ---------- paths, locking, atomic I/O ----------
 
+def techne_home() -> str:
+    env = os.environ.get("TECHNE_HOME")
+    return os.path.expanduser(env) if env else os.path.join(os.path.expanduser("~"), ".techne")
+
+
+def maestro_home() -> str:
+    env_home = os.environ.get("MAESTRO_HOME")
+    if env_home:
+        return os.path.expanduser(env_home)
+    env_cfg = os.environ.get("MAESTRO_CONFIG")
+    if env_cfg:
+        return os.path.dirname(os.path.expanduser(env_cfg)) or "."
+    return os.path.join(techne_home(), "maestro")
+
+
+def _legacy_config_dir() -> str:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = os.path.expanduser(xdg) if xdg else os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "maestro")
+
+
+def _maybe_migrate_legacy() -> None:
+    if os.environ.get("MAESTRO_CONFIG") or os.environ.get("MAESTRO_HOME"):
+        return
+    target_dir = maestro_home()
+    marker = os.path.join(target_dir, ".migrated")
+    target_cfg = os.path.join(target_dir, "config.json")
+    if os.path.exists(target_cfg) or os.path.exists(marker):
+        return
+    legacy_dir = _legacy_config_dir()
+    legacy_cfg = os.path.join(legacy_dir, "config.json")
+    if os.path.realpath(legacy_dir) == os.path.realpath(target_dir) or not os.path.isfile(legacy_cfg):
+        return
+    os.makedirs(target_dir, exist_ok=True)
+    for fname in ("config.json", "state.json"):
+        src = os.path.join(legacy_dir, fname)
+        dst = os.path.join(target_dir, fname)
+        if os.path.isfile(src) and not os.path.exists(dst):
+            shutil.copy2(src, dst)
+    legacy_scenes = os.path.join(legacy_dir, "scenes")
+    target_scenes = os.path.join(target_dir, "scenes")
+    if os.path.isdir(legacy_scenes) and not os.path.exists(target_scenes):
+        shutil.copytree(legacy_scenes, target_scenes)
+    try:
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write(datetime.datetime.now(datetime.timezone.utc).isoformat() + "\n")
+    except OSError:
+        pass
+
+
 def config_path() -> str:
     env_cfg = os.environ.get("MAESTRO_CONFIG")
     if env_cfg:
         return os.path.expanduser(env_cfg)
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    base = os.path.expanduser(xdg) if xdg else os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, "maestro", "config.json")
+    return os.path.join(maestro_home(), "config.json")
 
 
 def state_path() -> str:
-    return os.path.join(os.path.dirname(config_path()), "state.json")
+    return os.path.join(maestro_home(), "state.json")
 
 
 def lock_path() -> str:
-    return os.path.join(os.path.dirname(config_path()), ".maestro.lock")
+    return os.path.join(maestro_home(), ".maestro.lock")
+
+
+def runs_dir() -> str:
+    path = os.path.join(maestro_home(), "runs")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def logs_dir() -> str:
+    path = os.path.join(maestro_home(), "logs")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def tmp_dir() -> str:
+    path = os.path.join(maestro_home(), "tmp")
+    os.makedirs(path, exist_ok=True)
+    return path
 
 
 def find_git_root(cwd: str) -> Optional[str]:
@@ -579,6 +645,7 @@ def validate_config(raw: Any) -> Config:
 
 
 def load(required: bool = True) -> Config:
+    _maybe_migrate_legacy()
     path = config_path()
     if os.path.exists(path):
         try:
@@ -701,7 +768,7 @@ def detect_me(config: Config, explicit: Optional[str] = None) -> Optional[str]:
 # ---------- scenes ----------
 
 def scene_folders() -> list[str]:
-    return [os.path.join(os.path.dirname(config_path()), "scenes"), os.path.join(SKILL_DIR, "scenes")]
+    return [os.path.join(maestro_home(), "scenes"), os.path.join(SKILL_DIR, "scenes")]
 
 
 def parse_scene_text(name: str, text: str) -> SceneSpec:
@@ -825,7 +892,7 @@ def _collect_untracked_diffs(folder: str, git_base: list[str]) -> str:
 def _format_diff_attachment(diff_text: str, label: str) -> tuple[str, Optional[str]]:
     if len(diff_text.encode("utf-8")) <= MAX_INLINE_DIFF_BYTES:
         return f"待审改动（{label}）：\n```diff\n{diff_text.rstrip()}\n```", None
-    fd, path = tempfile.mkstemp(prefix="maestro-diff-", suffix=".diff")
+    fd, path = tempfile.mkstemp(prefix="maestro-diff-", suffix=".diff", dir=tmp_dir())
     os.close(fd)
     with open(path, "w", encoding="utf-8") as f:
         f.write(diff_text)
@@ -1175,7 +1242,7 @@ def _prepare_cli_prompt(prompt: str, cmd: Optional[list[str]] = None) -> tuple[s
             needs_file = True
     if not needs_file:
         return prompt, None
-    fd, path = tempfile.mkstemp(prefix="maestro-prompt-", suffix=".txt")
+    fd, path = tempfile.mkstemp(prefix="maestro-prompt-", suffix=".txt", dir=tmp_dir())
     os.close(fd)
     with open(path, "w", encoding="utf-8") as f:
         f.write(prompt)
@@ -1214,7 +1281,7 @@ def call_codex(
     deadline: float,
 ) -> CallResult:
     sandbox = "workspace-write" if write else "read-only"
-    fd, out = tempfile.mkstemp(prefix="maestro-codex.")
+    fd, out = tempfile.mkstemp(prefix="maestro-codex.", dir=tmp_dir())
     os.close(fd)
     try:
         args = (
@@ -2215,6 +2282,12 @@ def cmd_reset(args: list[str]) -> None:
             os.remove(cfg)
         if os.path.exists(st):
             os.remove(st)
+        if not os.environ.get("MAESTRO_CONFIG") and not os.environ.get("MAESTRO_HOME"):
+            os.makedirs(maestro_home(), exist_ok=True)
+            marker = os.path.join(maestro_home(), ".migrated")
+            if not os.path.exists(marker):
+                with open(marker, "w", encoding="utf-8") as f:
+                    f.write(datetime.datetime.now(datetime.timezone.utc).isoformat() + "\n")
     print(f"已清空全局配置与运行状态（{cfg}），用户自定义场景已保留。")
 
 
@@ -2233,8 +2306,11 @@ def cmd_test(args: list[str]) -> None:
 
     def probe_one(name: str) -> str:
         result: TestResult = {"at": datetime.date.today().isoformat()}
-        with tempfile.NamedTemporaryFile("w+", prefix=f"maestro-test-{name}.", suffix=".log", delete=False, encoding="utf-8") as log:
-            folder = os.path.realpath(tempfile.mkdtemp(prefix="maestro-probe."))
+        log_file = os.path.join(
+            logs_dir(), f"test-{name}-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.log"
+        )
+        with open(log_file, "w+", encoding="utf-8") as log:
+            folder = os.path.realpath(tempfile.mkdtemp(prefix="maestro-probe.", dir=tmp_dir()))
             try:
                 model, effort, variant, provider, firm = resolve_dials(config, None, name)
                 got = invoke_member(
@@ -2377,7 +2453,7 @@ def cmd_run(args: list[str]) -> None:
     limit_sec = timeout_seconds(extra.get("timeout") or (lane_cfg.get("timeout") if lane_cfg else None))
 
     run_dir = os.path.realpath(extra["out_dir"]) if "out_dir" in extra else os.path.join(
-        tempfile.gettempdir(), "maestro-runs", f"{scene['id']}-{name}-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        runs_dir(), f"{scene['id']}-{name}-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     )
     os.makedirs(run_dir, exist_ok=True)
     log_path = os.path.join(run_dir, "run.log")

@@ -15,9 +15,16 @@ class Autopilot(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name) / "repo"
+        self.root.mkdir()
+        self.techne_home = Path(tmp.name) / "techne"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        self.env.pop("AUTOPILOT_HOME", None)
+        self.env.update(
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+            TECHNE_HOME=str(self.techne_home),
+        )
         self.git("init", "-b", "main")
         self.git("config", "user.name", "Fixture")
         self.git("config", "user.email", "fixture@example.invalid")
@@ -163,3 +170,31 @@ class Autopilot(unittest.TestCase):
         )
         missing = json.loads(missing_proc.stdout)
         self.assertFalse(missing["shipyard"]["available"])
+
+    def test_techne_home_storage_and_legacy_fallback(self):
+        self.call("init", "--goal", "stored in techne", "--limit", "3", name="newrun")
+        ap_root = self.techne_home / "autopilot"
+        self.assertTrue(ap_root.is_dir())
+        stored = list(ap_root.glob("*/newrun/00000001.json"))
+        self.assertEqual(len(stored), 1)
+        self.assertFalse((self.root / ".git" / "techne-autopilot" / "newrun").exists())
+
+        # Legacy checkpoint under .git/techne-autopilot remains readable by status and snapshot
+        head = self.git("rev-parse", "HEAD").decode("utf-8").strip()
+        legacy_dir = self.root / ".git" / "techne-autopilot" / "legacyrun"
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / "00000001.json").write_text(
+            json.dumps({
+                "revision": 1, "goal": "legacy goal", "limit": 2, "round": 0,
+                "stalled": 0, "status": "ready", "head": head, "branch": "main",
+            }),
+            encoding="utf-8",
+        )
+        st = self.call("status", name="legacyrun")
+        self.assertEqual(st["goal"], "legacy goal")
+        snap_proc = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", SNAPSHOT_SCRIPT, "--root", str(self.root)],
+            cwd=self.root, env=self.env, capture_output=True, check=True,
+        )
+        run_names = {r["run"] for r in json.loads(snap_proc.stdout)["autopilot"]}
+        self.assertEqual(run_names, {"newrun", "legacyrun"})
