@@ -10,24 +10,34 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand">
-    <span class="brand-mark" aria-hidden="true">
-      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V9"/><path d="M10 19V5"/><path d="M16 19v-7"/><path d="M22 19H2"/></svg>
-    </span>
-    <div class="brand-text">
-      <strong>Token Usage</strong>
-      <small>Techne · 本地 AI 客户端用量汇总</small>
+  <div class="topbar-left">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V9"/><path d="M10 19V5"/><path d="M16 19v-7"/><path d="M22 19H2"/></svg>
+      </span>
+      <div class="brand-text">
+        <strong>Token Usage</strong>
+        <small>Techne · 本地 AI 用量账本</small>
+      </div>
     </div>
+    <nav class="seg view-tabs" role="tablist" aria-label="统计视图">
+      <button type="button" id="view-overview" role="tab" aria-selected="true" aria-pressed="true" class="active">用量总览</button>
+      <button type="button" id="view-skills" role="tab" aria-selected="false" aria-pressed="false">技能分析</button>
+    </nav>
   </div>
   <div class="top-actions">
-    <span id="sync-state" class="sync-state">正在加载…</span>
-    <button id="btn-sync" class="btn primary" type="button">同步数据</button>
+    <span id="sync-state" class="sync-state tip-target" data-tip="正在加载…"><span class="sync-dot" aria-hidden="true"></span><span class="sync-text">正在加载…</span></span>
+    <button id="btn-sync" class="btn primary" type="button">
+      <svg class="sync-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      <span class="btn-label">同步数据</span>
+    </button>
   </div>
 </header>
 
-<main>
-  <section class="card filters" aria-label="筛选条件">
-    <div class="filters-row">      <div class="filter-time">
+<div class="filter-bar" role="region" aria-label="筛选条件">
+  <div class="filter-bar-inner">
+    <div class="filters-row">
+      <div class="filter-time">
         <div class="seg" id="range-seg" role="group" aria-label="时间范围">
           <button type="button" data-range="today">今日</button>
           <button type="button" data-range="7d">7 天</button>
@@ -46,7 +56,7 @@
       </div>
       <div class="filter-items">
         <div class="filter-item">
-          <label>客户端</label>
+          <span class="filter-label">客户端</span>
           <details class="multi" id="client-select">
             <summary id="client-summary"><span id="client-summary-text">全部客户端</span></summary>
             <div class="menu" id="client-menu"></div>
@@ -61,205 +71,220 @@
           <select id="project-select"><option value="">全部项目</option></select>
         </div>
         <div class="filter-item">
-          <label for="bridge-select">ACP 转接</label>
-          <select id="bridge-select">
+          <label for="bridge-select">ACP</label>
+          <select id="bridge-select" aria-label="ACP 转接策略">
             <option value="dedupe">去重（推荐）</option>
             <option value="count">全部计入</option>
             <option value="exclude">全部排除</option>
           </select>
         </div>
       </div>
-      <button type="button" class="btn ghost" id="btn-reset">重置筛选</button>
+      <button type="button" class="btn ghost icon-btn" id="btn-reset" title="重置全部筛选" aria-label="重置筛选">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+        <span>重置</span>
+      </button>
     </div>
-    <div class="active-filters hidden" id="active-filters"></div>
-    <div class="filters-note muted" id="filters-note"></div>
-  </section>
-
-  <div class="seg view-tabs" role="group" aria-label="统计视图">
-    <button type="button" id="view-overview" aria-pressed="true" class="active">用量总览</button>
-    <button type="button" id="view-skills" aria-pressed="false">技能分析</button>
+    <div class="filter-meta hidden" id="filter-meta">
+      <div class="active-filters hidden" id="active-filters"></div>
+      <div class="filters-note muted" id="filters-note"></div>
+    </div>
   </div>
+</div>
+
+<main>
   <section class="card hidden" id="skills-panel" aria-label="技能分析">
-    <div class="card-head"><div><h2>技能分析</h2>
-      <p class="muted">仅统计有用量的轮次。调用与读取按次数统计，同一轮可同时出现。多技能和仅推断轮次不分配 Token。</p>
-    </div></div>
+    <div class="card-head">
+      <div>
+        <h2>技能分析</h2>
+        <span class="muted">仅统计有用量的轮次；调用与读取按次数统计，多技能与仅推断轮次不分配 Token</span>
+      </div>
+    </div>
     <div class="table-wrap">
       <table class="data-table">
-        <thead><tr><th>技能</th><th class="num">明确调用</th><th class="num">读取文件</th><th class="num">证据轮次</th>
-          <th class="num">未点名比例</th><th class="num">仅推断</th><th class="num">多技能</th>
-          <th class="num">后续工具</th><th class="num">关联 Token</th></tr></thead>
+        <thead>
+          <tr>
+            <th>技能</th>
+            <th class="num">明确调用</th>
+            <th class="num">读取文件</th>
+            <th class="num">证据轮次</th>
+            <th class="num">未点名比例</th>
+            <th class="num">仅推断</th>
+            <th class="num">多技能</th>
+            <th class="num">后续工具</th>
+            <th class="num">关联 Token</th>
+          </tr>
+        </thead>
         <tbody id="skills-body"></tbody>
       </table>
     </div>
-    <div class="muted" id="skills-note" role="status"></div>
+    <div class="muted skills-note" id="skills-note" role="status"></div>
     <div id="skill-details"></div>
   </section>
+
   <div id="overview-panel">
-  <section class="kpis" id="kpis" aria-live="polite"></section>
+    <section class="kpis" id="kpis" aria-live="polite"></section>
 
-  <section class="card" id="heat-card" aria-label="用量热力图">
-    <div class="card-head">
-      <div>
-        <h2>用量热力图</h2>
-        <span class="muted" id="heat-note"></span>
-      </div>
-      <div class="seg small" id="heat-seg" role="group" aria-label="热力图指标">
-        <button type="button" data-heat="token" class="active">Token</button>
-        <button type="button" data-heat="calls">请求</button>
-        <button type="button" data-heat="cost">费用</button>
-      </div>
-    </div>
-    <div class="heat-wrap" id="heat-wrap">
-      <div id="heat" class="heat"></div>
-      <div class="chart-tip hidden" id="heat-tip"></div>
-    </div>
-    <div class="heat-foot">
-      <div class="heat-legend" id="heat-legend"></div>
-      <span class="muted" id="heat-range"></span>
-    </div>
-  </section>
-
-  <section class="card" id="timeline-card" aria-label="模型活跃时间线">
-    <div class="card-head">
-      <div>
-        <h2>模型活跃时间线</h2>
-        <span class="muted">按天合计 Token · Top 8 模型</span>
-      </div>
-      <span class="muted" id="tl-note"></span>
-    </div>
-    <div id="model-timeline" class="timeline"></div>
-  </section>
-
-  <div class="grid-2 dist-grid">
-    <section class="card" id="token-dist-card" aria-label="模型 Token 分布">
+    <section class="card chart-card" aria-label="每日用量趋势">
       <div class="card-head">
         <div>
-          <h2>模型 Token 分布</h2>
-          <span class="muted" id="token-dist-note">Top 5 模型 + 其他</span>
+          <h2>每日用量趋势</h2>
+          <span class="muted" id="chart-sub">按调用发生时间归因 · 连续日历轴</span>
+        </div>
+        <div class="seg small" id="metric-seg" role="group" aria-label="图表指标">
+          <button type="button" data-metric="total" class="active">全部 Token</button>
+          <button type="button" data-metric="io">仅输入+输出</button>
+          <button type="button" data-metric="cost">估算费用</button>
         </div>
       </div>
-      <div class="donut-wrap" id="token-dist"></div>
+      <div class="legend" id="chart-legend"></div>
+      <div class="chart-wrap" id="chart-wrap">
+        <div id="chart" class="chart"></div>
+        <div class="chart-tip hidden" id="chart-tip"></div>
+      </div>
     </section>
-    <section class="card" id="cost-dist-card" aria-label="模型费用分布">
+
+    <div class="grid-2 activity-grid">
+      <section class="card" id="heat-card" aria-label="用量热力图">
+        <div class="card-head">
+          <div>
+            <h2>用量热力图</h2>
+            <span class="muted" id="heat-note"></span>
+          </div>
+          <div class="seg small" id="heat-seg" role="group" aria-label="热力图指标">
+            <button type="button" data-heat="token" class="active">Token</button>
+            <button type="button" data-heat="calls">请求</button>
+            <button type="button" data-heat="cost">费用</button>
+          </div>
+        </div>
+        <div class="heat-wrap" id="heat-wrap">
+          <div id="heat" class="heat"></div>
+          <div class="chart-tip hidden" id="heat-tip"></div>
+        </div>
+        <div class="heat-foot">
+          <div class="heat-legend" id="heat-legend"></div>
+          <span class="muted" id="heat-range"></span>
+        </div>
+      </section>
+
+      <section class="card" id="timeline-card" aria-label="模型活跃时间线">
+        <div class="card-head">
+          <div>
+            <h2>模型活跃时间线</h2>
+            <span class="muted">按活跃占比降序 · Top 8 模型</span>
+          </div>
+          <span class="muted head-meta" id="tl-note"></span>
+        </div>
+        <div id="model-timeline" class="timeline"></div>
+      </section>
+    </div>
+
+    <div class="dist-row">
+      <section class="card" id="model-dist-card" aria-label="模型分布">
+        <div class="card-head">
+          <div>
+            <h2>模型分布</h2>
+            <span class="muted" id="model-dist-note">Top 5 模型 + 其他</span>
+          </div>
+          <div class="seg small" id="dist-seg" role="group" aria-label="分布指标">
+            <button type="button" data-dist="token" class="active">Token</button>
+            <button type="button" data-dist="cost">费用</button>
+          </div>
+        </div>
+        <div class="donut-wrap" id="model-dist"></div>
+      </section>
+
+      <section class="card" id="client-card" aria-label="客户端分布">
+        <div class="card-head">
+          <div>
+            <h2>客户端分布</h2>
+            <span class="muted">按 Token 合计 · 点击行筛选</span>
+          </div>
+          <span class="muted head-meta" id="client-note"></span>
+        </div>
+        <div id="client-ranking" class="ranking"></div>
+      </section>
+
+      <section class="card" id="project-card" aria-label="项目用量分布">
+        <div class="card-head">
+          <div>
+            <h2>项目用量分布</h2>
+            <span class="muted" id="project-note">按 Token 合计 · Top 6 + 其他</span>
+          </div>
+        </div>
+        <div class="project-wrap" id="project-dist"></div>
+      </section>
+    </div>
+
+    <section class="card" id="model-card" aria-label="模型用量明细">
       <div class="card-head">
         <div>
-          <h2>模型费用分布</h2>
-          <span class="muted" id="cost-dist-note">本地价目估算 · Top 5 模型 + 其他</span>
+          <h2>模型用量</h2>
+          <span class="muted" id="model-note"></span>
+        </div>
+        <div class="head-tools">
+          <span class="muted">点击模型行筛选 · 点击表头排序</span>
+          <button type="button" class="btn ghost small hidden" id="model-toggle">展开全部</button>
         </div>
       </div>
-      <div class="donut-wrap" id="cost-dist"></div>
+      <div class="table-wrap">
+        <table class="data-table model-table" id="model-table">
+          <thead>
+            <tr>
+              <th class="sortable" data-msort="model">模型</th>
+              <th class="num sortable" data-msort="calls">调用</th>
+              <th class="num sortable" data-msort="total">Token</th>
+              <th class="num sortable" data-msort="cache_hit_rate">缓存命中</th>
+              <th class="num sortable" data-msort="input_uncached">未缓存输入</th>
+              <th class="num sortable" data-msort="output">输出</th>
+              <th class="num sortable" data-msort="share">占比</th>
+              <th class="num sortable" data-msort="cost_est">估算费用</th>
+            </tr>
+          </thead>
+          <tbody id="model-body"></tbody>
+        </table>
+        <div class="empty hidden" id="model-empty">当前筛选下暂无模型数据</div>
+      </div>
+    </section>
+
+    <section class="card" aria-label="会话明细">
+      <div class="card-head">
+        <div>
+          <h2>会话明细</h2>
+          <span class="muted" id="conv-count"></span>
+        </div>
+        <div class="table-tools">
+          <input id="conv-search" type="search" placeholder="搜索标题 / 项目 / 会话 ID" aria-label="搜索会话">
+          <button type="button" class="btn ghost" id="btn-csv">导出 CSV</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table conv-table" id="conv-table">
+          <thead>
+            <tr>
+              <th class="sortable" data-csort="recent">最近时间</th>
+              <th>客户端</th>
+              <th>会话</th>
+              <th>项目</th>
+              <th>模型</th>
+              <th class="num sortable" data-csort="calls">调用</th>
+              <th class="num sortable" data-csort="total">合计 Token</th>
+              <th class="num sortable" data-csort="cost">估算费用</th>
+            </tr>
+          </thead>
+          <tbody id="conv-body"></tbody>
+        </table>
+        <div class="empty hidden" id="conv-empty">没有符合条件的会话记录</div>
+      </div>
+      <div class="table-pager" id="conv-pager">
+        <span class="muted" id="conv-page-info"></span>
+        <div class="pager-btns">
+          <button type="button" class="btn ghost small" id="conv-prev">上一页</button>
+          <button type="button" class="btn ghost small" id="conv-next">下一页</button>
+        </div>
+      </div>
     </section>
   </div>
 
-  <section class="card" id="model-card" aria-label="模型用量明细">
-    <div class="card-head">
-      <div>
-        <h2>模型用量</h2>
-        <span class="muted" id="model-note"></span>
-      </div>
-      <div class="head-tools">
-        <span class="muted">点击模型行可筛选 · 点击表头排序</span>
-        <button type="button" class="btn ghost small hidden" id="model-toggle">展开全部</button>
-      </div>
-    </div>
-    <div class="table-wrap">
-      <table class="data-table model-table" id="model-table">
-        <thead>
-          <tr>
-            <th class="sortable" data-msort="model">模型</th>
-            <th class="num sortable" data-msort="calls">调用</th>
-            <th class="num sortable" data-msort="total">Token</th>
-            <th class="num sortable" data-msort="cache_hit_rate">缓存命中</th>
-            <th class="num sortable" data-msort="input_uncached">未缓存输入</th>
-            <th class="num sortable" data-msort="output">输出</th>
-            <th class="num sortable" data-msort="share">占比</th>
-            <th class="num sortable" data-msort="cost_est">估算费用</th>
-          </tr>
-        </thead>
-        <tbody id="model-body"></tbody>
-      </table>
-      <div class="empty hidden" id="model-empty">当前筛选下暂无模型数据</div>
-    </div>
-  </section>
-
-  <section class="card chart-card">
-    <div class="card-head">
-      <div>
-        <h2>每日用量趋势</h2>
-        <span class="muted" id="chart-sub">按调用发生时间归因</span>
-      </div>
-      <div class="seg small" id="metric-seg" role="group" aria-label="图表指标">
-        <button type="button" data-metric="total" class="active">Token</button>
-        <button type="button" data-metric="cost">估算费用</button>
-      </div>
-    </div>
-    <div class="legend" id="chart-legend"></div>
-    <div class="chart-wrap" id="chart-wrap">
-      <div id="chart" class="chart"></div>
-      <div class="chart-tip hidden" id="chart-tip"></div>
-    </div>
-  </section>
-
-  <section class="card" id="client-card" aria-label="客户端分布">
-    <div class="card-head">
-      <div>
-        <h2>客户端分布</h2>
-        <span class="muted">按 Token 合计 · 点击行筛选客户端</span>
-      </div>
-      <span class="muted" id="client-note"></span>
-    </div>
-    <div id="client-ranking" class="ranking"></div>
-  </section>
-
-  <section class="card" id="project-card" aria-label="项目用量分布">
-    <div class="card-head">
-      <div>
-        <h2>项目用量分布</h2>
-        <span class="muted" id="project-note">按 Token 合计 · Top 6 + 其他</span>
-      </div>
-    </div>
-    <div class="project-wrap" id="project-dist"></div>
-  </section>
-
-  <section class="card">
-    <div class="card-head">
-      <div>
-        <h2>会话明细</h2>
-        <span class="muted" id="conv-count"></span>
-      </div>
-      <div class="table-tools">
-        <input id="conv-search" type="search" placeholder="搜索标题 / 项目 / 会话 ID" aria-label="搜索会话">
-        <button type="button" class="btn ghost" id="btn-csv">导出 CSV</button>
-      </div>
-    </div>
-    <div class="table-wrap">
-      <table class="data-table" id="conv-table">
-        <thead>
-          <tr>
-            <th class="sortable" data-csort="recent">最近时间</th>
-            <th>客户端</th>
-            <th>会话</th>
-            <th>项目</th>
-            <th>模型</th>
-            <th class="num sortable" data-csort="calls">调用</th>
-            <th class="num sortable" data-csort="total">合计 Token</th>
-            <th class="num sortable" data-csort="cost">估算费用</th>
-          </tr>
-        </thead>
-        <tbody id="conv-body"></tbody>
-      </table>
-      <div class="empty hidden" id="conv-empty">没有符合条件的会话记录</div>
-    </div>
-    <div class="table-pager" id="conv-pager">
-      <span class="muted" id="conv-page-info"></span>
-      <div class="pager-btns">
-        <button type="button" class="btn ghost small" id="conv-prev">上一页</button>
-        <button type="button" class="btn ghost small" id="conv-next">下一页</button>
-      </div>
-    </div>
-  </section>
-
-  </div>
   <footer class="footer muted">
     数据仅保存在本机账本，页面不联网；看板打开期间会在每轮对话结束后自动增量汇总并刷新，也可手动点击「同步数据」。
   </footer>

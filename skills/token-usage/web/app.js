@@ -5,8 +5,8 @@
   const metaTokenEl = document.querySelector('meta[name="techne-token"]');
   const TOKEN = metaTokenEl ? (metaTokenEl.getAttribute("content") || "") : (window.__TECHNE_TOKEN__ || "");
   const PALETTE = [
-    "#1d5fd6", "#14b8a6", "#f59e0b", "#8b5cf6", "#ec4899", "#22c55e",
-    "#f97316", "#06b6d4", "#a855f7", "#84cc16", "#ef4444", "#64748b",
+    "#1d5fd6", "#0d9488", "#d97706", "#7c3aed", "#db2777", "#16a34a",
+    "#ea580c", "#0891b2", "#9333ea", "#65a30d", "#dc2626", "#4f46e5",
   ];
   const OTHER_COLOR = "#94a3b8";
   const nf = new Intl.NumberFormat("zh-CN");
@@ -14,8 +14,8 @@
   const moneyExactFmt = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 
   const MISSING = "__techne_missing__";
-  const modelLabel = (v) => v === MISSING ? "（未知模型）" : v;
-  const projectLabel = (v) => v === MISSING ? "（未标注）" : v;
+  const modelLabel = (v) => v === MISSING ? "未知模型" : v;
+  const projectLabel = (v) => v === MISSING ? "未标注" : v;
   function projectName(v) {
     const text = projectLabel(v).trim();
     if (!text || text === "—") return text || "—";
@@ -32,6 +32,7 @@
     bridge: "dedupe",
     metric: "total",
     heatMetric: "token",
+    distMetric: "token",
     q: "",
     meta: null,
     data: null,
@@ -104,6 +105,15 @@
     const d = new Date(ms);
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
+  function fmtSmartTime(ms) {
+    if (!ms) return "—";
+    const d = new Date(ms);
+    const nowYear = new Date().getFullYear();
+    if (d.getFullYear() === nowYear) {
+      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
   function fmtFull(ms) {
     if (!ms) return "—";
     const d = new Date(ms);
@@ -116,9 +126,23 @@
   }
   function clientColor(client) {
     if (!state.clientColors.has(client)) {
-      state.clientColors.set(client, PALETTE[state.clientColors.size % PALETTE.length]);
+      const idx = state.clientColors.size;
+      state.clientColors.set(client, idx < PALETTE.length ? PALETTE[idx] : OTHER_COLOR);
     }
     return state.clientColors.get(client);
+  }
+  function modelColor(name) {
+    if (!name || name === "其他") return OTHER_COLOR;
+    if (state.modelColors.has(name)) return state.modelColors.get(name);
+    return OTHER_COLOR;
+  }
+  function rebuildModelColors(list) {
+    if (!list || !list.length) return;
+    list.forEach((name) => {
+      if (!name || name === "其他" || state.modelColors.has(name)) return;
+      const idx = state.modelColors.size;
+      state.modelColors.set(name, idx < PALETTE.length ? PALETTE[idx] : OTHER_COLOR);
+    });
   }
   function cssVar(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -177,14 +201,26 @@
     return "正在连接自动汇总…";
   }
 
-  function renderSyncState(extra) {
+  let syncFlashTimer = null;
+
+  function renderSyncState(extra, flash) {
     const bits = [liveLabel()];
     if (state.meta && state.meta.last_sync) bits.push("上次更新：" + fmtDateTime(state.meta.last_sync));
     else bits.push("尚未同步");
-    if (state.meta && state.meta.bridge_suppressed) bits.push("ACP 转接去重 " + state.meta.bridge_suppressed + " 笔");
+    if (state.meta && state.meta.bridge_suppressed) bits.push("ACP 去重 " + state.meta.bridge_suppressed + " 笔");
     if (extra) bits.push(extra);
-    $("sync-state").textContent = bits.join(" · ");
-    $("sync-state").classList.toggle("live", state.watchEnabled && state.live === "on");
+    const text = bits.join(" · ");
+    const el = $("sync-state");
+    const textEl = el.querySelector(".sync-text");
+    if (textEl) textEl.textContent = text;
+    else el.textContent = text;
+    el.setAttribute("data-tip", text);
+    el.classList.toggle("live", state.watchEnabled && state.live === "on");
+    if (flash) {
+      el.classList.add("flash");
+      clearTimeout(syncFlashTimer);
+      syncFlashTimer = setTimeout(() => el.classList.remove("flash"), 1400);
+    }
   }
 
   // ---- floating tooltip for compact values ------------------------------
@@ -307,6 +343,8 @@
   async function loadMeta() {
     state.meta = await api("/api/meta");
     state.watchEnabled = !(state.meta && state.meta.watch && state.meta.watch.enabled === false);
+    const metaModels = (state.meta && state.meta.models) || [];
+    rebuildModelColors(metaModels.map((m) => m.model || "未知模型"));
     renderClientMenu();
     renderModelOptions();
     renderProjectOptions();
@@ -321,7 +359,8 @@
       <td><button type="button">${esc(r.skill)}</button></td>
       ${[r.invocations, r.reads, r.turns].map((v) => `<td class="num">${fmt(v)}</td>`).join("")}
       <td class="num">${r.turns ? pct(r.natural_turns / r.turns) : "—"}</td>
-      ${[r.inferred, r.ambiguous_turns, r.followup_turns, r.tokens].map((v) => `<td class="num">${fmt(v)}</td>`).join("")}
+      ${[r.inferred, r.ambiguous_turns, r.followup_turns].map((v) => `<td class="num">${fmt(v)}</td>`).join("")}
+      <td class="num">${r.tokens ? `<span class="tip-target" data-tip="${esc(fmt(r.tokens) + " tokens")}">${esc(compact(r.tokens))}</span>` : "0"}</td>
     </tr>`).join("");
     const detail = $("skill-details");
     detail.innerHTML = "";
@@ -332,11 +371,14 @@
       const days = Object.entries(r.daily);
       const peak = Math.max(1, ...Object.values(r.daily));
       const counts = Object.entries(r.clients).map(([c, n]) => `<span>${esc(c)} · ${fmt(n)} 轮</span>`).join("");
-      const bars = days.map(([day, n]) => `<i class="tip-target" data-tip="${esc(day)} · ${fmt(n)} 轮" style="height:${Math.max(3, 66*n/peak)}px"></i>`).join("");
-      detail.innerHTML = `<strong>${esc(r.skill)} · ${days.length} 个活跃日</strong>
+      const bars = days.map(([day, n]) => `<i class="tip-target" data-tip="${esc(day)} · ${fmt(n)} 轮" style="height:${Math.max(4, Math.round(68 * n / peak))}px"></i>`).join("");
+      const axis = days.length
+        ? `<div class="skill-axis"><span>${esc(days[0][0])}</span><span>仅显示活跃日 · 单日峰值 ${fmt(peak)} 轮</span><span>${esc(days[days.length - 1][0])}</span></div>`
+        : "";
+      detail.innerHTML = `<div class="skill-detail-head"><strong>${esc(r.skill)}</strong><span class="muted">${days.length} 个活跃日</span></div>
         <div class="skill-grid">${counts}</div>
-        ${days.length ? `<div class="skill-days">${bars}</div><div class="muted">${esc(days[0][0])} 至 ${esc(days[days.length-1][0])} · 仅显示活跃日</div>` : ""}
-        ${r.skill === "git-commit" ? `<div class="muted">脚本前已有 Git 检查 ${fmt(r.prefetch_turns)} 轮 · 同轮重复检查同类命令 ${fmt(r.repeated_tools)} 次（含必要复查）</div>` : ""}`;
+        ${days.length ? `<div class="skill-chart-box"><div class="skill-days">${bars}</div>${axis}</div>` : ""}
+        ${r.skill === "git-commit" ? `<div class="muted" style="font-size:12px">脚本前已有 Git 检查 ${fmt(r.prefetch_turns)} 轮 · 同轮重复检查同类命令 ${fmt(r.repeated_tools)} 次（含必要复查）</div>` : ""}`;
     }
     buttons.forEach((b, i) => b.addEventListener("click", () => select(rows[i])));
     if (rows.length) select(rows.find((r) => r.skill === state.selectedSkill) || rows[0]);
@@ -349,6 +391,7 @@
     for (const [id, active] of [["view-overview", !skills], ["view-skills", skills]]) {
       $(id).classList.toggle("active", active);
       $(id).setAttribute("aria-pressed", String(active));
+      $(id).setAttribute("aria-selected", String(active));
     }
     loadReport();
   }
@@ -361,8 +404,9 @@
       if (state.skillView) {
         const result = await api("/api/skills?" + buildParams(false).toString());
         if (seq !== state.reportSeq) return;
-        renderActiveFilters();
+        const hasFilters = renderActiveFilters();
         $("filters-note").textContent = "";
+        $("filter-meta").classList.toggle("hidden", !hasFilters);
         renderSkills(result.skills);
         return;
       }
@@ -421,34 +465,38 @@
     box.classList.toggle("hidden", items.length === 0);
     box.innerHTML = items.map((it, i) =>
       `<button type="button" class="filter-chip" data-fidx="${i}" title="${esc(it.title || "点击移除此筛选")}">${esc(it.label)}<span aria-hidden="true">×</span></button>`
-    ).join("") + (items.length > 1 ? '<span class="muted filter-hint">点击标签可移除单项筛选</span>' : "");
+    ).join("") + (items.length > 1 ? '<span class="muted filter-hint">点击标签可移除</span>' : "");
     box.querySelectorAll(".filter-chip").forEach((btn) => {
       btn.addEventListener("click", () => items[Number(btn.dataset.fidx)].clear());
     });
+    return items.length > 0;
   }
 
   function renderAll() {
     if (!state.data) return;
     const byModel = state.data.by_model || [];
-    state.modelColors = new Map();
-    byModel.forEach((r) => {
-      const name = r.k || "（未知模型）";
-      if (!state.modelColors.has(name)) state.modelColors.set(name, PALETTE[state.modelColors.size % PALETTE.length]);
-    });
-    renderActiveFilters();
+    rebuildModelColors(byModel.map((r) => r.k || "未知模型"));
+    const hasFilters = renderActiveFilters();
     renderKpis();
     renderSparklines();
+    renderChart();
     renderHeatmap();
     renderModelTimeline();
     renderDistributions();
-    renderModelTable();
-    renderChart();
     renderClientRanking();
     renderProjectDist();
+    renderModelTable();
     renderConversations();
-    $("filters-note").textContent = state.data.totals.calls
-      ? `当前筛选：${state.data.period || "全部时间"} · 调用 ${fmt(state.data.totals.calls)} 次 · 会话 ${fmt(state.data.totals.conversations)} 个`
-      : "当前筛选下没有记录。可点击右上角「同步数据」后重试。";
+    const hasData = Boolean(state.data.totals && state.data.totals.calls);
+    const noteEl = $("filters-note");
+    if (!hasData) {
+      noteEl.textContent = "当前筛选下没有记录。可点击右上角「同步数据」后重试。";
+    } else if (hasFilters) {
+      noteEl.textContent = `${state.data.period || "全部时间"} · 调用 ${compact(state.data.totals.calls)} 次 · 会话 ${fmt(state.data.totals.conversations)} 个`;
+    } else {
+      noteEl.textContent = "";
+    }
+    $("filter-meta").classList.toggle("hidden", !hasFilters && hasData);
   }
 
   // ---- KPI cards --------------------------------------------------------
@@ -464,27 +512,32 @@
     const t = state.data.totals;
     const hasEst = t.priced_calls > 0;
     const hasRep = t.reported_cost_calls > 0;
-    let costValue = "—", costSub = "未匹配到本地价目表", costTip = "";
+    let costValue = "—", costSub = "未匹配到本地价目表", costTip = "", costInfo = "";
     if (hasEst) {
       costValue = moneyShort(t.cost_est);
-      costTip = `估算费用 ${moneyExact(t.cost_est)} · 覆盖 ${fmt(t.priced_calls)}/${fmt(t.calls)} 次调用（本地价目）`;
-      costSub = `覆盖 ${fmt(t.priced_calls)}/${fmt(t.calls)} 次调用 · 本地价目估算`;
-      if (hasRep) costSub += ` · 客户端上报 ${money(t.cost_reported)}`;
+      costTip = `估算费用 ${moneyExact(t.cost_est)} · 覆盖 ${fmt(t.priced_calls)}/${fmt(t.calls)} 次调用`;
+      const covPct = t.total ? pct(t.priced_tokens / t.total) : "0.0%";
+      costSub = `覆盖 ${covPct} · ${compact(t.priced_calls)}/${compact(t.calls)} 次`;
+      const infoBits = [`本地价目估算 · 覆盖 ${fmt(t.priced_calls)}/${fmt(t.calls)} 次调用`];
+      if (hasRep) infoBits.push(`客户端上报 ${money(t.cost_reported)}`);
+      if (t.unpriced_tokens) {
+        infoBits.push(`未定价 ${compact(t.unpriced_tokens)}（模型缺失 ${compact(t.unknown_model_tokens)}，价目缺失 ${compact(t.unpriced_tokens - t.unknown_model_tokens)}）`);
+      }
+      costInfo = infoBits.join(" · ");
     } else if (hasRep) {
       costValue = moneyShort(t.cost_reported);
       costTip = `客户端上报费用 ${moneyExact(t.cost_reported)}`;
       costSub = "来自客户端上报（非估算）";
+      costInfo = "费用来自客户端上报记录";
     }
-    if (t.total) {
-      costSub += ` · 定价覆盖 ${pct(t.priced_tokens / t.total)} Token`;
-      if (t.unpriced_tokens) costSub += ` · 未定价 ${compact(t.unpriced_tokens)}（模型缺失 ${compact(t.unknown_model_tokens)}，价目缺失 ${compact(t.unpriced_tokens - t.unknown_model_tokens)}）`;
-      costTip += ` · 未定价 ${fmt(t.unpriced_tokens)} Token`;
-    }
+    const infoIcon = (tip) => tip
+      ? `<span class="kpi-info tip-target" data-tip="${esc(tip)}" aria-label="${esc(tip)}">i</span>`
+      : "";
     const part = (cls, label, val) =>
       `<span class="kpi-part"><i class="dot ${cls}"></i>${label} <b class="tip-target" data-tip="${esc(fmt(val) + " tokens")}">${esc(compact(val))}</b></span>`;
     const kpis = [
       `<div class="kpi">
-        <div class="kpi-top"><span class="kpi-label">累计 Token</span><span class="kpi-ico">${KPI_ICONS.token}</span></div>
+        <div class="kpi-top"><span class="kpi-label">累计 Token${infoIcon("输出含思考 token；合计 = 未缓存 + 缓存读 + 缓存写 + 输出")}</span><span class="kpi-ico">${KPI_ICONS.token}</span></div>
         <div class="kpi-value tip-target" data-tip="${esc(fmt(t.total) + " tokens")}">${esc(compact(t.total))}</div>
         <div class="kpi-parts">
           ${part("input", "未缓存", t.input_uncached)}
@@ -497,19 +550,19 @@
       `<div class="kpi">
         <div class="kpi-top"><span class="kpi-label">调用次数</span><span class="kpi-ico">${KPI_ICONS.calls}</span></div>
         <div class="kpi-value tip-target" data-tip="${esc(fmt(t.calls) + " 次调用")}">${esc(compact(t.calls))}</div>
-        <div class="kpi-sub"><span class="tip-target" data-tip="${esc(fmt(t.conversations) + " 个会话")}">${esc(compact(t.conversations))} 个会话</span> · ${t.clients} 个客户端<br>输出含思考 token；合计 = 未缓存 + 缓存读 + 缓存写 + 输出</div>
+        <div class="kpi-sub"><span class="tip-target" data-tip="${esc(fmt(t.conversations) + " 个会话")}">${esc(compact(t.conversations))} 个会话</span> · ${t.clients} 个客户端</div>
         <div class="kpi-spark" id="spark-calls"></div>
       </div>`,
       `<div class="kpi">
-        <div class="kpi-top"><span class="kpi-label">缓存命中率</span><span class="kpi-ico">${KPI_ICONS.hit}</span></div>
+        <div class="kpi-top"><span class="kpi-label">缓存命中率${infoIcon("命中越高，重复上下文越省")}</span><span class="kpi-ico">${KPI_ICONS.hit}</span></div>
         <div class="kpi-value tip-target" data-tip="${esc("缓存读 " + fmt(t.cache_read) + " / 输入总量 " + fmt(t.input_total))}">${esc(pct(t.cache_hit_rate))}</div>
-        <div class="kpi-sub">缓存读 <span class="tip-target" data-tip="${esc(fmt(t.cache_read) + " tokens")}">${esc(compact(t.cache_read))}</span> / 输入总量 <span class="tip-target" data-tip="${esc(fmt(t.input_total) + " tokens")}">${esc(compact(t.input_total))}</span><br>命中越高，重复上下文越省</div>
+        <div class="kpi-sub">缓存读 <span class="tip-target" data-tip="${esc(fmt(t.cache_read) + " tokens")}">${esc(compact(t.cache_read))}</span> / 输入 <span class="tip-target" data-tip="${esc(fmt(t.input_total) + " tokens")}">${esc(compact(t.input_total))}</span></div>
         <div class="kpi-spark" id="spark-hit"></div>
       </div>`,
       `<div class="kpi">
-        <div class="kpi-top"><span class="kpi-label">费用${hasEst ? "（估算）" : ""}</span><span class="kpi-ico">${KPI_ICONS.cost}</span></div>
+        <div class="kpi-top"><span class="kpi-label">费用${hasEst ? "（估算）" : ""}${infoIcon(costInfo)}</span><span class="kpi-ico">${KPI_ICONS.cost}</span></div>
         <div class="kpi-value${costTip ? " tip-target" : ""}"${costTip ? ` data-tip="${esc(costTip)}"` : ""}>${esc(costValue)}</div>
-        <div class="kpi-sub">${esc(costSub)}</div>
+        <div class="kpi-sub" title="${esc(costInfo || costSub)}">${esc(costSub)}</div>
         <div class="kpi-spark" id="spark-cost"></div>
       </div>`,
     ];
@@ -582,14 +635,13 @@
     const cells = heat.cells;
     const rows = heat.buckets;
     const wrap = $("heat-wrap");
-    const avail = Math.max(wrap.clientWidth || 720, 360);
-    const gap = 3, labelW = 30;
-    // Stretch columns to fill the card width edge-to-edge (no right-side gap).
-    const cw = Math.max(8, (avail - labelW - gap * (days.length - 1)) / days.length);
-    const ch = Math.max(12, Math.min(26, cw * 0.62));
-    const width = avail;
-    const height = 6 + rows * ch + (rows - 1) * gap + 22;
-    const rx = Math.min(4, Math.max(2, cw * 0.2));
+    const avail = Math.max(Math.floor(wrap.clientWidth) || 540, 320);
+    const gap = 3, labelW = 28, rightPad = 18;
+    const cw = Math.max(8, (avail - labelW - rightPad - gap * (days.length - 1)) / days.length);
+    const ch = Math.max(14, Math.min(24, cw * 1.1));
+    const width = Math.max(avail, Math.ceil(labelW + rightPad + days.length * cw + (days.length - 1) * gap));
+    const height = 4 + rows * ch + (rows - 1) * gap + 22;
+    const rx = Math.min(3.5, Math.max(2, cw * 0.2));
     let max = 0;
     cells.forEach((row) => row.forEach((c) => { max = Math.max(max, heatValue(c)); }));
 
@@ -597,18 +649,23 @@
     cells.forEach((row, di) => {
       row.forEach((c, bi) => {
         const x = labelW + di * (cw + gap);
-        const y = 6 + bi * (ch + gap);
+        const y = 4 + bi * (ch + gap);
         svg += `<rect class="heat-cell" x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${cw.toFixed(2)}" height="${ch.toFixed(2)}" rx="${rx.toFixed(1)}" fill="${heatColor(heatValue(c), max)}" data-d="${di}" data-b="${bi}"></rect>`;
       });
     });
-    const labelEvery = Math.max(1, Math.ceil(days.length / 8));
+    const maxLabels = Math.max(3, Math.floor((width - labelW - rightPad) / 68));
+    const labelEvery = Math.max(1, Math.ceil(days.length / maxLabels));
+    let lastLabelX = -100;
     days.forEach((d, di) => {
-      if (di % labelEvery !== 0 && di !== days.length - 1) return;
+      const isLast = di === days.length - 1;
+      if (di % labelEvery !== 0 && !isLast) return;
       const x = labelW + di * (cw + gap) + cw / 2;
-      svg += `<text x="${x.toFixed(2)}" y="${height - 6}" text-anchor="middle">${esc(String(d).slice(5))}</text>`;
+      if (isLast && x - lastLabelX < 42) return;
+      lastLabelX = x;
+      svg += `<text x="${x.toFixed(2)}" y="${height - 5}" text-anchor="middle">${esc(String(d).slice(5))}</text>`;
     });
     for (let bi = 0; bi < rows; bi++) {
-      const y = 6 + bi * (ch + gap) + ch / 2 + 3.5;
+      const y = 4 + bi * (ch + gap) + ch / 2 + 3.5;
       svg += `<text x="${labelW - 6}" y="${y.toFixed(2)}" text-anchor="end">${pad(bi * 4)}</text>`;
     }
     svg += "</svg>";
@@ -656,20 +713,29 @@
     }
     const days = tl.days;
     const n = days.length;
-    const avail = Math.max(box.clientWidth || 720, 480);
-    const gap = 3, labelW = 150, rightW = 46;
-    const cw = Math.max(8, (avail - labelW - rightW - gap * (n - 1)) / Math.max(1, n));
-    const ch = 14, rowGap = 9, top = 4;
-    const width = avail;
-    const height = top + tl.models.length * (ch + rowGap) - rowGap + 20;
-    let svg = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="模型活跃时间线">`;
-    tl.models.forEach((model, mi) => {
-      const series = tl.series[mi];
-      const rowMax = Math.max.apply(null, series.concat([0]));
+    const rows = tl.models.map((rawModel, mi) => {
+      const model = rawModel === "（未知模型）" || !rawModel ? "未知模型" : rawModel;
+      const series = tl.series[mi] || [];
       const modelTotal = series.reduce((acc, v) => acc + (Number(v) || 0), 0);
-      const activePct = Math.round((tl.active_days[mi] / Math.max(1, n)) * 100);
+      const activePct = Math.round(((tl.active_days[mi] || 0) / Math.max(1, n)) * 100);
+      return { model, series, modelTotal, activePct };
+    }).sort((a, b) => (b.activePct - a.activePct) || (b.modelTotal - a.modelTotal));
+
+    const avail = Math.max(Math.floor(box.clientWidth) || 540, 360);
+    const gap = 2.5, labelW = avail < 460 ? 116 : 138, rightW = 42;
+    const cw = Math.max(7, (avail - labelW - rightW - gap * (n - 1)) / Math.max(1, n));
+    const ch = 13, rowGap = 8, top = 4;
+    const gridW = n * cw + Math.max(0, n - 1) * gap;
+    const width = Math.max(avail, Math.ceil(labelW + gridW + rightW));
+    const height = top + rows.length * (ch + rowGap) - rowGap + 22;
+    const maxChars = avail < 460 ? 16 : 20;
+
+    let svg = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="模型活跃时间线">`;
+    rows.forEach((item, mi) => {
+      const { model, series, modelTotal, activePct } = item;
+      const rowMax = Math.max.apply(null, series.concat([0]));
       const y = top + mi * (ch + rowGap);
-      const label = model.length > 22 ? model.slice(0, 21) + "…" : model;
+      const label = model.length > maxChars ? model.slice(0, maxChars - 1) + "…" : model;
       svg += `<text x="0" y="${(y + ch / 2 + 3.5).toFixed(1)}" data-tip="${esc(`${model} · 合计 ${fmt(modelTotal)} tokens · 活跃 ${activePct}%`)}">${esc(label)}</text>`;
       series.forEach((v, di) => {
         const x = labelW + di * (cw + gap);
@@ -680,19 +746,24 @@
           fill = `color-mix(in srgb, var(--heat) ${tier}%, var(--heat-base))`;
         }
         const tip = `${model} · ${days[di].slice(5)}：${fmt(v)} tokens`;
-        svg += `<rect x="${x.toFixed(2)}" y="${y}" width="${cw.toFixed(2)}" height="${ch}" rx="3" fill="${fill}" data-tip="${esc(tip)}"></rect>`;
+        svg += `<rect x="${x.toFixed(2)}" y="${y}" width="${cw.toFixed(2)}" height="${ch}" rx="2.5" fill="${fill}" data-tip="${esc(tip)}"></rect>`;
       });
-      svg += `<text x="${(width - rightW + 8).toFixed(1)}" y="${(y + ch / 2 + 3.5).toFixed(1)}" class="tl-pct">${activePct}%</text>`;
+      svg += `<text x="${(labelW + gridW + rightW - 2).toFixed(1)}" y="${(y + ch / 2 + 3.5).toFixed(1)}" text-anchor="end" class="tl-pct">${activePct}%</text>`;
     });
-    const labelEvery = Math.max(1, Math.ceil(n / 8));
+    const maxLabels = Math.max(3, Math.floor(gridW / 64));
+    const labelEvery = Math.max(1, Math.ceil(n / maxLabels));
+    let lastLabelX = -100;
     days.forEach((d, di) => {
-      if (di % labelEvery !== 0 && di !== n - 1) return;
+      const isLast = di === n - 1;
+      if (di % labelEvery !== 0 && !isLast) return;
       const x = labelW + di * (cw + gap) + cw / 2;
-      svg += `<text x="${x.toFixed(2)}" y="${height - 6}" text-anchor="middle">${esc(String(d).slice(5))}</text>`;
+      if (isLast && x - lastLabelX < 40) return;
+      lastLabelX = x;
+      svg += `<text x="${x.toFixed(2)}" y="${height - 5}" text-anchor="middle">${esc(String(d).slice(5))}</text>`;
     });
     svg += "</svg>";
     box.innerHTML = svg;
-    note.textContent = `${tl.models.length} 个模型 · ${n} 天`;
+    note.textContent = `${rows.length} 个模型 · ${n} 天`;
   }
 
   // ---- donut charts (model token/cost + project distributions) ----------
@@ -724,15 +795,17 @@
       if (frac <= 0) return "";
       const gapLen = segs.length > 1 ? Math.min(1.6, frac * C * 0.25) : 0;
       const len = Math.max(0.5, frac * C - gapLen);
-      const el = `<circle class="donut-seg" cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${s.color}" stroke-width="16" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" data-tip="${esc(s.tip || "")}"></circle>`;
+      const el = `<circle class="donut-seg" cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${s.color}" stroke-width="15" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" data-tip="${esc(s.tip || "")}"></circle>`;
       offset += frac * C;
       return el;
     }).join("");
+    const textLen = String(centerValue || "").length;
+    const valSize = textLen <= 5 ? 15 : textLen <= 7 ? 13 : textLen <= 9 ? 11 : 9.5;
     return `<svg viewBox="0 0 120 120" class="donut" role="img" aria-label="${esc(ariaLabel || "")}">
-      <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--heat-empty)" stroke-width="16"></circle>
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--heat-empty)" stroke-width="15"></circle>
       ${arcs}
-      <text x="60" y="57" text-anchor="middle" class="donut-total">${esc(centerValue)}</text>
-      <text x="60" y="73" text-anchor="middle" class="donut-label">${esc(centerLabel)}</text>
+      <text x="60" y="57" text-anchor="middle" class="donut-total" style="font-size:${valSize}px">${esc(centerValue)}</text>
+      <text x="60" y="72" text-anchor="middle" class="donut-label">${esc(centerLabel)}</text>
     </svg>`;
   }
 
@@ -781,33 +854,39 @@
 
   function renderDistributions() {
     const byModel = state.data.by_model || [];
-    const nameOf = (r) => r.k || "（未知模型）";
-    const colorOf = (name, i) => state.modelColors.get(name) || PALETTE[i % PALETTE.length];
-    renderDonutCard("token-dist", {
-      rows: byModel,
-      valueKey: "total",
-      colorOf: colorOf,
-      nameOf: nameOf,
-      centerLabel: "Token",
-      tipFmt: (it) => `${fmt(it.value)} tokens` + (it.row ? ` · ${fmt(it.row.calls)} 次调用` : ""),
-      unitName: "模型",
-      ariaLabel: "模型 Token 分布",
-      empty: "当前筛选下暂无模型数据",
-    });
-    const costRows = byModel.filter((r) => (Number(r.cost_est) || 0) > 0);
-    renderDonutCard("cost-dist", {
-      rows: costRows,
-      valueKey: "cost_est",
-      colorOf: colorOf,
-      nameOf: nameOf,
-      fmt: moneyShort,
-      center: moneyShort,
-      centerLabel: "估算费用",
-      tipFmt: (it) => `${moneyExact(it.value)} · ${fmt(it.row ? it.row.calls : 0)} 次调用`,
-      unitName: "模型",
-      ariaLabel: "模型费用分布",
-      empty: state.data.totals.priced_calls ? "已定价部分估算费用为 $0.00" : "尚未匹配到本地价目表，暂无估算费用",
-    });
+    const nameOf = (r) => r.k || "未知模型";
+    const colorOf = (name) => modelColor(name);
+    const note = $("model-dist-note");
+    if (state.distMetric === "cost") {
+      if (note) note.textContent = "本地价目估算 · Top 5 模型 + 其他";
+      const costRows = byModel.filter((r) => (Number(r.cost_est) || 0) > 0);
+      renderDonutCard("model-dist", {
+        rows: costRows,
+        valueKey: "cost_est",
+        colorOf: colorOf,
+        nameOf: nameOf,
+        fmt: moneyShort,
+        center: moneyShort,
+        centerLabel: "估算费用",
+        tipFmt: (it) => `${moneyExact(it.value)} · ${fmt(it.row ? it.row.calls : 0)} 次调用`,
+        unitName: "模型",
+        ariaLabel: "模型费用分布",
+        empty: state.data.totals.priced_calls ? "已定价部分估算费用为 $0.00" : "尚未匹配到本地价目表，暂无估算费用",
+      });
+    } else {
+      if (note) note.textContent = "Top 5 模型 + 其他";
+      renderDonutCard("model-dist", {
+        rows: byModel,
+        valueKey: "total",
+        colorOf: colorOf,
+        nameOf: nameOf,
+        centerLabel: "Token",
+        tipFmt: (it) => `${fmt(it.value)} tokens` + (it.row ? ` · ${fmt(it.row.calls)} 次调用` : ""),
+        unitName: "模型",
+        ariaLabel: "模型 Token 分布",
+        empty: "当前筛选下暂无模型数据",
+      });
+    }
   }
 
   // ---- daily trend chart ------------------------------------------------
@@ -815,6 +894,12 @@
   function chartSeries() {
     if (state.metric === "cost") {
       return [{ key: "cost_est", label: "估算费用", color: cssVar("--accent") }];
+    }
+    if (state.metric === "io") {
+      return [
+        { key: "input_uncached", label: "未缓存输入", color: cssVar("--s-input") },
+        { key: "output", label: "输出", color: cssVar("--s-output") },
+      ];
     }
     return [
       { key: "input_uncached", label: "未缓存输入", color: cssVar("--s-input") },
@@ -828,14 +913,37 @@
     if (!(value > 0)) return 1;
     const exp = Math.pow(10, Math.floor(Math.log10(value)));
     const frac = value / exp;
-    let nice;
-    if (frac <= 1) nice = 1; else if (frac <= 2) nice = 2; else if (frac <= 2.5) nice = 2.5;
-    else if (frac <= 5) nice = 5; else nice = 10;
+    const steps = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+    const nice = steps.find((s) => frac <= s) || 10;
     return nice * exp;
   }
 
+  function fillCalendarDays(rows) {
+    if (!rows || rows.length <= 1) return rows || [];
+    const parseDay = (s) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ""));
+      return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : NaN;
+    };
+    const first = parseDay(rows[0].day);
+    const last = parseDay(rows[rows.length - 1].day);
+    const span = Math.round((last - first) / 86400000);
+    if (!Number.isFinite(span) || span <= 0 || span > 730) return rows;
+    const byDay = new Map(rows.map((r) => [r.day, r]));
+    const filled = [];
+    for (let i = 0; i <= span; i++) {
+      const d = new Date(first + i * 86400000);
+      const key = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+      filled.push(byDay.get(key) || {
+        day: key, calls: 0, total: 0, input_uncached: 0,
+        cache_read: 0, cache_write: 0, output: 0, cost_est: 0,
+      });
+    }
+    return filled;
+  }
+
   function renderChart() {
-    const rows = (state.data && state.data.daily) || [];
+    const rawRows = (state.data && state.data.daily) || [];
+    const rows = fillCalendarDays(rawRows);
     const series = chartSeries();
     const legend = $("chart-legend");
     const chart = $("chart");
@@ -856,17 +964,26 @@
     }
 
     const wrap = $("chart-wrap");
-    const height = 232;
-    const m = { left: 56, right: 14, top: 14, bottom: 26 };
-    const minW = Math.max(wrap.clientWidth || 720, 520);
-    const step = Math.max(14, Math.min(46, (minW - m.left - m.right) / rows.length));
-    const width = Math.max(minW, m.left + m.right + step * rows.length);
-    const plotW = width - m.left - m.right;
+    const height = 224;
+    const axisW = 54;
+    const m = { left: 4, right: 18, top: 12, bottom: 24 };
+    const availW = Math.max((Math.floor(wrap.clientWidth) || 720) - axisW, 320);
+    const step = Math.max(12, Math.min(44, (availW - m.left - m.right) / rows.length));
+    const width = Math.max(availW, Math.ceil(m.left + m.right + step * rows.length));
     const plotH = height - m.top - m.bottom;
     const totals = rows.map((r) => series.reduce((acc, s) => acc + (Number(r[s.key]) || 0), 0));
     const maxVal = niceMax(Math.max.apply(null, totals));
     const y = (v) => m.top + plotH - (v / maxVal) * plotH;
-    const barW = Math.min(30, step * 0.66);
+    const barW = Math.min(28, step * 0.66);
+
+    let ySvg = `<svg width="${axisW}" height="${height}" viewBox="0 0 ${axisW} ${height}" aria-hidden="true">`;
+    for (let i = 0; i <= 4; i++) {
+      const val = (maxVal / 4) * i;
+      const yy = y(val).toFixed(1);
+      const label = state.metric === "cost" ? "$" + (val >= 1 ? compact(val) : val.toFixed(2)) : compact(val);
+      ySvg += `<text x="${axisW - 8}" y="${(Number(yy) + 4).toFixed(1)}" text-anchor="end">${esc(label)}</text>`;
+    }
+    ySvg += "</svg>";
 
     let svg = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="每日用量趋势">`;
     svg += '<g class="grid">';
@@ -874,12 +991,12 @@
       const val = (maxVal / 4) * i;
       const yy = y(val).toFixed(1);
       svg += `<line x1="${m.left}" y1="${yy}" x2="${width - m.right}" y2="${yy}" class="${i === 0 ? "base" : ""}"></line>`;
-      const label = state.metric === "cost" ? "$" + (val >= 1 ? compact(val) : val.toFixed(2)) : compact(val);
-      svg += `<text x="${m.left - 8}" y="${(Number(yy) + 4).toFixed(1)}" text-anchor="end">${esc(label)}</text>`;
     }
     svg += "</g>";
 
-    const labelEvery = Math.max(1, Math.ceil(rows.length / 10));
+    const maxLabels = Math.max(4, Math.floor((width - m.left - m.right) / 72));
+    const labelEvery = Math.max(1, Math.ceil(rows.length / maxLabels));
+    let lastLabelX = -100;
     rows.forEach((row, i) => {
       const x = m.left + i * step + (step - barW) / 2;
       svg += `<g class="bar-col" data-idx="${i}">`;
@@ -893,13 +1010,19 @@
         svg += `<rect class="bar-seg" x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${s.color}"></rect>`;
         cum += v;
       });
-      if (i % labelEvery === 0 || i === rows.length - 1) {
-        svg += `<text x="${(m.left + i * step + step / 2).toFixed(1)}" y="${height - 8}" text-anchor="middle">${esc(String(row.day).slice(5))}</text>`;
+      const isLast = i === rows.length - 1;
+      if (i % labelEvery === 0 || isLast) {
+        const lx = m.left + i * step + step / 2;
+        if (!isLast || lx - lastLabelX >= 44) {
+          lastLabelX = lx;
+          svg += `<text x="${lx.toFixed(1)}" y="${height - 6}" text-anchor="middle">${esc(String(row.day).slice(5))}</text>`;
+        }
       }
       svg += "</g>";
     });
     svg += "</svg>";
-    chart.innerHTML = svg;
+    chart.innerHTML = `<div class="chart-stage"><div class="chart-yaxis">${ySvg}</div>${svg}</div>`;
+    wrap.scrollLeft = wrap.scrollWidth;
 
     chart.querySelectorAll(".bar-col").forEach((g) => {
       const idx = Number(g.dataset.idx);
@@ -908,8 +1031,9 @@
         const tipRows = series.map((s) =>
           `<div class="tip-row"><span><i class="dot" style="background:${s.color}"></i> ${esc(s.label)}</span><b>${state.metric === "cost" ? money(row[s.key]) : fmt(row[s.key])}</b></div>`
         ).join("");
+        const ioSum = (Number(row.input_uncached) || 0) + (Number(row.output) || 0);
         const totalLine = state.metric === "cost" ? "" :
-          `<div class="tip-row" style="border-top:1px solid var(--border);margin-top:3px;padding-top:3px"><span>合计</span><b>${fmt(row.total)}</b></div>`;
+          `<div class="tip-row" style="border-top:1px solid var(--border);margin-top:3px;padding-top:3px"><span>${state.metric === "io" ? "输入+输出合计" : "合计"}</span><b>${fmt(state.metric === "io" ? ioSum : row.total)}</b></div>`;
         tip.innerHTML = `<div class="tip-title">${esc(row.day)} · ${fmt(row.calls)} 次调用</div>${tipRows}${totalLine}`;
         tip.classList.remove("hidden");
         const rect = wrap.getBoundingClientRect();
@@ -962,9 +1086,9 @@
     empty.classList.add("hidden");
     const grand = rows.reduce((acc, r) => acc + (Number(r.total) || 0), 0) || 1;
     const top = state.modelExpanded ? rows : rows.slice(0, 15);
-    tbody.innerHTML = top.map((r, i) => {
-      const name = r.k || "（未知模型）";
-      const color = state.modelColors.get(name) || PALETTE[i % PALETTE.length];
+    tbody.innerHTML = top.map((r) => {
+      const name = r.k || "未知模型";
+      const color = modelColor(name);
       const share = (Number(r.total) || 0) / grand * 100;
       const provider = String(r.providers || "").split(",").filter(Boolean)[0] || "";
       const tipTotal = `${name} · ${fmt(r.total)} tokens（未缓存 ${fmt(r.input_uncached)} · 缓存读 ${fmt(r.cache_read)} · 缓存写 ${fmt(r.cache_write)} · 输出 ${fmt(r.output)}）`;
@@ -1019,9 +1143,10 @@
       const selected = state.clients.has(r.k);
       const action = selected ? "点击取消该客户端筛选" : "点击筛选该客户端";
       const detail = `${r.k} · ${fmt(total)} tokens · ${fmt(r.calls)} 次调用 · 会话 ${fmt(r.conversations)} 个 · ${share}% · ${action}`;
+      const color = clientColor(r.k);
       return `<div class="rank-row clickable${selected ? " selected" : ""}" data-client="${esc(r.k)}" data-tip="${esc(detail)}">
-        <div class="rank-name"><span class="dot" style="background:${clientColor(r.k)}"></span><span>${esc(r.k)}</span></div>
-        <div class="rank-bar"><i style="width:${width.toFixed(1)}%"></i></div>
+        <div class="rank-name"><span class="dot" style="background:${color}"></span><span>${esc(r.k)}</span></div>
+        <div class="rank-bar"><i style="width:${width.toFixed(1)}%;background:${color}"></i></div>
         <div class="rank-val">${esc(compact(total))}<small>${esc(compact(r.calls))} 次 · ${share}%</small></div>
       </div>`;
     }).join("");
@@ -1049,17 +1174,9 @@
       if (note) note.textContent = "";
       return;
     }
-    const segs = items.map((it, i) => {
-      const color = it.other ? OTHER_COLOR : PALETTE[i % PALETTE.length];
-      return {
-        value: it.value,
-        color: color,
-        tip: `${it.name}：${fmt(it.value)} tokens · ${(it.value / total * 100).toFixed(2)}%`,
-      };
-    });
-    const svg = donutSvg(segs, total, compact(total), "Token", "项目用量分布");
     const maxVal = Math.max.apply(null, items.map((it) => it.value).concat([1]));
     const list = items.map((it, i) => {
+      const color = it.other ? OTHER_COLOR : (i < PALETTE.length ? PALETTE[i] : OTHER_COLOR);
       const share = it.value / total * 100;
       const row = it.row || {};
       const calls = Number(row.calls) || 0;
@@ -1071,18 +1188,15 @@
       if (!it.other) tipBits.push(selected ? "点击取消项目筛选" : "点击筛选该项目");
       return `<div class="proj-row${it.other ? "" : " clickable"}${selected ? " selected" : ""}" ${it.other ? "" : `data-proj="${esc(key)}"`} data-tip="${esc(tipBits.join(" · "))}">
         <div class="proj-head">
-          <span class="dot" style="background:${segs[i].color}"></span>
+          <span class="dot" style="background:${color}"></span>
           <span class="proj-name">${esc(projectName(it.name))}</span>
           <span class="proj-pct">${share.toFixed(1)}%</span>
         </div>
-        <div class="proj-bar"><i style="width:${(it.value / maxVal * 100).toFixed(1)}%;background:${segs[i].color}"></i></div>
+        <div class="proj-bar"><i style="width:${(it.value / maxVal * 100).toFixed(1)}%;background:${color}"></i></div>
         <div class="proj-meta"><b>${esc(compact(it.value))}</b> Token${calls ? " · " + esc(compact(calls)) + " 次调用" : ""}${cost != null ? " · " + esc(moneyShort(cost)) : ""}</div>
       </div>`;
     }).join("");
-    box.innerHTML = `<div class="project-layout">
-      <div class="donut-box">${svg}</div>
-      <div class="project-list">${list}</div>
-    </div>`;
+    box.innerHTML = `<div class="project-list">${list}</div>`;
     box.querySelectorAll(".proj-row.clickable").forEach((row) => {
       row.addEventListener("click", () => {
         const path = row.dataset.proj;
@@ -1142,14 +1256,14 @@
     });
     tbody.innerHTML = rows.map((r) => {
       const models = r.models || [];
-      const chips = models.slice(0, 2).map((m) => `<span class="chip">${esc(m || "未知")}</span>`).join("")
+      const chips = models.slice(0, 2).map((m) => `<span class="chip model-chip" title="${esc(m || "未知")}">${esc(m || "未知")}</span>`).join("")
         + (models.length > 2 ? `<span class="chip" data-tip="${esc(models.slice(2).join("、"))}">+${models.length - 2}</span>` : "");
       const title = conversationTitle(r);
       const project = r.project_path || r.conversation_project || "";
       const id = String(r.conversation_id);
       const cost = r.cost_est;
       return `<tr class="clickable" data-client="${esc(r.client)}" data-id="${esc(id)}">
-        <td class="num" style="text-align:left" data-tip="${esc(fmtFull(r.last_ts))}">${esc(fmtDayTime(r.last_ts))}</td>
+        <td class="num" style="text-align:left" data-tip="${esc(fmtFull(r.last_ts))}">${esc(fmtSmartTime(r.last_ts))}</td>
         <td><span class="badge client" style="--badge-color:${clientColor(r.client)}">${esc(r.client)}</span></td>
         <td><div class="conv-title" title="${esc(title)}">${esc(title)}</div><div class="conv-sub copy-id" data-id="${esc(id)}" title="来源 ${esc(r.client)} · 点击复制完整会话 ID：${esc(id)}">${esc(id.slice(0, 18))}${id.length > 18 ? "…" : ""}</div></td>
         <td><div class="path" title="${esc(project)}">${esc(project ? projectName(project) : "—")}</div></td>
@@ -1252,7 +1366,7 @@
       const payload = state.lastLiveInfo || {};
       const files = Number(payload.files_updated) || 0;
       const calls = Number(payload.calls_written) || 0;
-      renderSyncState(files || calls ? `刚自动更新 ${files} 个文件 / 重算 ${calls} 条调用` : "已自动更新");
+      renderSyncState(files || calls ? `刚自动更新 ${files} 个文件 / 重算 ${calls} 条调用` : "已自动更新", true);
     } catch (err) {
       renderSyncState("自动刷新失败：" + err.message);
     }
@@ -1285,8 +1399,10 @@
 
   async function runSync() {
     const btn = $("btn-sync");
+    const label = btn.querySelector(".btn-label");
     btn.disabled = true;
-    btn.textContent = "同步中…";
+    btn.classList.add("syncing");
+    if (label) label.textContent = "同步中…";
     try {
       const result = await api("/api/sync", {
         method: "POST",
@@ -1297,12 +1413,13 @@
       await loadMeta();
       await loadReport();
       const errs = (s.errors || []).length ? ` · ${s.errors.length} 个文件读取失败` : "";
-      renderSyncState(`本次更新 ${s.files_updated || 0} 个文件 / ${s.calls_written || 0} 条调用${errs}`);
+      renderSyncState(`本次更新 ${s.files_updated || 0} 个文件 / ${s.calls_written || 0} 条调用${errs}`, true);
     } catch (err) {
-      $("sync-state").textContent = "同步失败：" + err.message;
+      renderSyncState("同步失败：" + err.message);
     } finally {
       btn.disabled = false;
-      btn.textContent = "同步数据";
+      btn.classList.remove("syncing");
+      if (label) label.textContent = "同步数据";
     }
   }
 
@@ -1424,6 +1541,13 @@
         renderHeatmap();
       });
     });
+    document.querySelectorAll("#dist-seg button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.distMetric = btn.dataset.dist;
+        document.querySelectorAll("#dist-seg button").forEach((b) => b.classList.toggle("active", b === btn));
+        renderDistributions();
+      });
+    });
     const search = $("conv-search");
     const onSearch = debounce(() => { state.q = search.value.trim(); state.convOffset = 0; loadReport(); }, 260);
     search.addEventListener("input", onSearch);
@@ -1455,12 +1579,20 @@
         refreshLive();
       }
     });
-    window.addEventListener("resize", debounce(() => {
-      if (!state.data) return;
+    const onResize = debounce(() => {
+      if (!state.data || state.skillView) return;
       renderChart();
       renderHeatmap();
       renderModelTimeline();
-    }, 160));
+    }, 140);
+    window.addEventListener("resize", onResize);
+    if (window.ResizeObserver) {
+      const ro = new ResizeObserver(onResize);
+      ["chart-wrap", "heat-wrap", "model-timeline"].forEach((id) => {
+        const el = $(id);
+        if (el) ro.observe(el);
+      });
+    }
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     if (mq && mq.addEventListener) {
       mq.addEventListener("change", () => {
